@@ -91,13 +91,14 @@ class FlashWorker(QThread):
 
         target_type = self.backend_config.get("target_type")
         
-        # 准备指令
-        cmd = [pyocd_exe, "-m", "pyocd", "flash"] if use_module_call else [pyocd_exe, "flash"]
+        # 准备指令：擦除模式使用 pyocd erase，烧录模式使用 pyocd flash。
+        subcmd = "erase" if "Erase" in self.flash_mode else "flash"
+        cmd = [pyocd_exe, "-m", "pyocd", subcmd] if use_module_call else [pyocd_exe, subcmd]
         if target_type and target_type.strip():
             cmd.extend(["-t", target_type])
         
         if "Erase" in self.flash_mode:
-            cmd.extend(["--erase", "chip"])
+            cmd.append("--chip")
         else:
             cmd.extend([self.elf_file, "--erase", "sector", "--frequency", "4000000"])
             

@@ -1,11 +1,12 @@
-import time
+from queue import Empty
 from PyQt6.QtCore import QThread, pyqtSignal
 from multiprocessing import Queue
 from workers.proc_worker import (
     MonitorProcess, CMD_STOP, CMD_CONNECT, CMD_HALT_RESUME,
     CMD_WRITE_MEM, CMD_UPDATE_TARGETS, CMD_RESET,
     CMD_UPDATE_SCOPE_TARGETS, CMD_SET_SCOPE_FREQ,
-    CMD_SET_BREAKPOINT, CMD_REMOVE_BREAKPOINT, CMD_READ_REGS_AND_STACK
+    CMD_SET_BREAKPOINT, CMD_UPDATE_BREAKPOINT, CMD_REMOVE_BREAKPOINT,
+    CMD_READ_REGS_AND_STACK
 )
 
 
@@ -14,9 +15,10 @@ class MonitorEngine(QThread):
     sig_status = pyqtSignal(str)
     sig_error = pyqtSignal(str)
     sig_engine_stopped = pyqtSignal()
+    sig_breakpoint_hit = pyqtSignal(dict)
     
     # 新增信号：将寄存器和栈信息发回 UI
-    sig_regs_and_stack = pyqtSignal(dict, bytes)
+    sig_regs_and_stack = pyqtSignal(object, bytes)
 
     def __init__(self, scope_data_queue, backend_config):
         super().__init__()
@@ -51,13 +53,17 @@ class MonitorEngine(QThread):
                     elif msg_type == 'REGS_AND_STACK':
                         # 发送 (regs_dict, stack_bytes)
                         self.sig_regs_and_stack.emit(*payload)
+                    elif msg_type == 'BREAKPOINT_HIT':
+                        self.sig_breakpoint_hit.emit(payload)
 
-                    if not process.is_alive():
-                        self.sig_error.emit("Monitor process crashed unexpectedly.")
-                        break
-
-                except Exception:
+                except Empty:
                     pass
+                except Exception as e:
+                    self.sig_error.emit(f"Monitor message error: {e}")
+
+                if not process.is_alive():
+                    self.sig_error.emit("Monitor process crashed unexpectedly.")
+                    break
 
         except Exception as e:
             self.sig_error.emit(f"Engine Bridge Error: {e}")
@@ -94,8 +100,11 @@ class MonitorEngine(QThread):
         self.cmd_queue.put((CMD_SET_SCOPE_FREQ, freq))
 
     # 新增：向后台下发断点命令和读取寄存器命令
-    def set_breakpoint(self, addr):
-        self.cmd_queue.put((CMD_SET_BREAKPOINT, addr))
+    def set_breakpoint(self, breakpoint):
+        self.cmd_queue.put((CMD_SET_BREAKPOINT, breakpoint))
+
+    def update_breakpoint(self, breakpoint):
+        self.cmd_queue.put((CMD_UPDATE_BREAKPOINT, breakpoint))
 
     def remove_breakpoint(self, addr):
         self.cmd_queue.put((CMD_REMOVE_BREAKPOINT, addr))

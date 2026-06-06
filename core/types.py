@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import List, Dict
+from typing import Dict, List
 
 @dataclass
 class SymbolMember:
@@ -25,3 +25,17 @@ class SymbolInfo:
 
     def __repr__(self):
         return f"<Sym: {self.name} ({self.type_name}) @ {hex(self.addr)}>"
+
+
+@dataclass
+class DebugBreakpoint:
+    addr: int
+    label: str = ""
+    condition: str = ""
+    enabled: bool = True
+    hit_count: int = 0
+    symbol_refs: Dict[str, SymbolInfo] = field(default_factory=dict)
+
+    @property
+    def clean_addr(self):
+        return self.addr & ~1

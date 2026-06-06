@@ -11,6 +11,8 @@ if base_dir not in sys.path:
     sys.path.insert(0, base_dir)
 
 from core.backend import create_backend
+from core.conditions import ConditionError, SafeConditionEvaluator
+from core.types import DebugBreakpoint
 
 CMD_STOP = 'STOP'
 CMD_CONNECT = 'CONNECT'
@@ -23,6 +25,7 @@ CMD_SET_SCOPE_FREQ = 'SET_SCOPE_FREQ'
 
 # 新增命令类型
 CMD_SET_BREAKPOINT = 'SET_BREAKPOINT'
+CMD_UPDATE_BREAKPOINT = 'UPDATE_BREAKPOINT'
 CMD_REMOVE_BREAKPOINT = 'REMOVE_BREAKPOINT'
 CMD_READ_REGS_AND_STACK = 'READ_REGS_AND_STACK'
 
@@ -41,7 +44,9 @@ class MonitorProcess(multiprocessing.Process):
         self._scope_blocks = []
         self._scope_freq = 50.0
         self._running = True
-        self._breakpoints = set()  # 缓存所有激活的断点地址，在连接时自动重刷
+        self._breakpoints = {}
+        self._held_break_addr = None
+        self._condition_eval = SafeConditionEvaluator()
 
     def run(self):
         try:
@@ -129,9 +134,7 @@ class MonitorProcess(multiprocessing.Process):
                                 display_name = self.backend_config.get("backend", "Unknown").upper()
                                 self.result_queue.put(
                                     ('STATUS', f"Monitoring ({display_name}): Connected"))
-                                # 重建所有设置好的断点
-                                for bp in self._breakpoints:
-                                    self.backend.set_breakpoint(bp)
+                                self._apply_enabled_breakpoints()
                         except Exception:
                             pass
                     next_watch_time = time.perf_counter() + 1.0
@@ -199,6 +202,9 @@ class MonitorProcess(multiprocessing.Process):
                 watch_fatal = False
                 try:
                     is_halted = self.backend.is_halted()
+                    if is_halted:
+                        self._service_breakpoint_state()
+                        is_halted = self.backend.is_halted()
                     for sym in self._targets:
                         try:
                             addr = sym.addr
@@ -243,8 +249,7 @@ class MonitorProcess(multiprocessing.Process):
                 if self.backend.connect(mode="attach"):
                     display_name = self.backend_config.get("backend", "Unknown").upper()
                     self.result_queue.put(('STATUS', f"Connected ({display_name})"))
-                    for bp in self._breakpoints:
-                        self.backend.set_breakpoint(bp)
+                    self._apply_enabled_breakpoints()
                 else:
                     self.result_queue.put(('ERROR', "Connect Failed"))
             except Exception as e:
@@ -253,7 +258,7 @@ class MonitorProcess(multiprocessing.Process):
             if self.backend and self.backend.is_connected():
                 try:
                     if self.backend.is_halted():
-                        self.backend.resume()
+                        self._resume_from_halt()
                         self.result_queue.put(('STATUS', "Resumed"))
                     else:
                         self.backend.halt()
@@ -283,17 +288,30 @@ class MonitorProcess(multiprocessing.Process):
             self._scope_freq = float(payload)
         
         # 新增命令处理
-        elif cmd == CMD_SET_BREAKPOINT:
-            addr = payload
-            self._breakpoints.add(addr)
+        elif cmd in (CMD_SET_BREAKPOINT, CMD_UPDATE_BREAKPOINT):
+            bp = self._coerce_breakpoint(payload)
+            if not bp:
+                return
+            old = self._breakpoints.get(bp.clean_addr)
+            if old and self.backend and self.backend.is_connected():
+                try:
+                    self.backend.remove_breakpoint(old.clean_addr)
+                except Exception:
+                    pass
+            self._breakpoints[bp.clean_addr] = bp
+            if self._held_break_addr == bp.clean_addr and not bp.enabled:
+                self._held_break_addr = None
             if self.backend and self.backend.is_connected():
                 try:
-                    self.backend.set_breakpoint(addr)
+                    if bp.enabled:
+                        self.backend.set_breakpoint(bp.clean_addr)
                 except Exception as e:
                     self.result_queue.put(('STATUS', f"Set Breakpoint Error: {e}"))
         elif cmd == CMD_REMOVE_BREAKPOINT:
-            addr = payload
-            self._breakpoints.discard(addr)
+            addr = self._clean_addr(payload)
+            self._breakpoints.pop(addr, None)
+            if self._held_break_addr == addr:
+                self._held_break_addr = None
             if self.backend and self.backend.is_connected():
                 try:
                     self.backend.remove_breakpoint(addr)
@@ -304,33 +322,178 @@ class MonitorProcess(multiprocessing.Process):
                 try:
                     is_halt = self.backend.is_halted()
                     if is_halt:
-                        # 读取关键内核寄存器 (R0-R12, SP, LR, PC, xPSR)
-                        regs = {}
-                        reg_names = [
-                            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8",
-                            "r9", "r10", "r11", "r12", "sp", "lr", "pc", "xpsr"
-                        ]
-                        for name in reg_names:
-                            try:
-                                regs[name] = self.backend.read_core_register(name)
-                            except:
-                                regs[name] = 0
-                        
-                        # 从栈指针 SP 处向上读取 512 字节栈数据以进行栈回溯
-                        sp_val = regs.get("sp", 0)
-                        stack_bytes = b""
-                        if sp_val > 0x10000000: # 合理的 RAM 地址起点
-                            try:
-                                # 读取 512 字节
-                                stack_bytes = self.backend.read_bytes(sp_val, 512) or b""
-                            except:
-                                pass
-                        
+                        regs, stack_bytes = self._read_regs_and_stack()
                         self.result_queue.put(('REGS_AND_STACK', (regs, stack_bytes)))
                     else:
                         self.result_queue.put(('REGS_AND_STACK', (None, b"")))
                 except Exception as e:
                     self.result_queue.put(('ERROR', f"Read Registers Failed: {e}"))
+
+    def _coerce_breakpoint(self, payload):
+        if isinstance(payload, DebugBreakpoint):
+            payload.addr = payload.clean_addr
+            return payload
+        if isinstance(payload, dict):
+            try:
+                bp = DebugBreakpoint(
+                    addr=int(payload.get("addr", 0)) & ~1,
+                    label=str(payload.get("label", "")),
+                    condition=str(payload.get("condition", "")),
+                    enabled=bool(payload.get("enabled", True)),
+                    hit_count=int(payload.get("hit_count", 0)),
+                    symbol_refs=payload.get("symbol_refs", {}) or {},
+                )
+                return bp if bp.addr else None
+            except Exception:
+                return None
+        try:
+            return DebugBreakpoint(addr=int(payload) & ~1)
+        except Exception:
+            return None
+
+    def _clean_addr(self, value):
+        if isinstance(value, DebugBreakpoint):
+            return value.clean_addr
+        if isinstance(value, dict):
+            return int(value.get("addr", 0)) & ~1
+        return int(value) & ~1
+
+    def _apply_enabled_breakpoints(self):
+        if not self.backend or not self.backend.is_connected():
+            return
+        for bp in self._breakpoints.values():
+            if bp.enabled:
+                self.backend.set_breakpoint(bp.clean_addr)
+
+    def _resume_from_halt(self):
+        pc = self.backend.read_core_register("pc") & ~1
+        bp = self._find_breakpoint_for_pc(pc)
+        if bp:
+            self.backend.remove_breakpoint(bp.clean_addr)
+            self.backend.step()
+            self.backend.set_breakpoint(bp.clean_addr)
+            self._held_break_addr = None
+        self.backend.resume()
+
+    def _service_breakpoint_state(self):
+        if not self.backend or not self.backend.is_connected():
+            return
+        pc = self.backend.read_core_register("pc") & ~1
+        bp = self._find_breakpoint_for_pc(pc)
+        if not bp:
+            self._held_break_addr = None
+            return
+        if self._held_break_addr == bp.clean_addr:
+            return
+
+        bp.hit_count += 1
+        context = self._read_condition_context(bp)
+        should_stop = True
+        reason = ""
+        if bp.condition.strip():
+            try:
+                should_stop = self._condition_eval.evaluate(bp.condition, context)
+            except ConditionError as exc:
+                should_stop = True
+                reason = f" condition error: {exc}"
+
+        if should_stop:
+            self._held_break_addr = bp.clean_addr
+            label = bp.label or f"0x{bp.clean_addr:08X}"
+            cond_text = f" if {bp.condition}" if bp.condition.strip() else ""
+            self.result_queue.put(('STATUS', f"Breakpoint hit: {label}{cond_text}{reason}"))
+            self.result_queue.put(('BREAKPOINT_HIT', {
+                "addr": bp.clean_addr,
+                "hit_count": bp.hit_count,
+                "label": bp.label,
+                "condition": bp.condition,
+            }))
+            regs, stack_bytes = self._read_regs_and_stack()
+            self.result_queue.put(('REGS_AND_STACK', (regs, stack_bytes)))
+            return
+
+        self.result_queue.put(('BREAKPOINT_HIT', {
+            "addr": bp.clean_addr,
+            "hit_count": bp.hit_count,
+            "label": bp.label,
+            "condition": bp.condition,
+        }))
+        self.result_queue.put(('STATUS', f"Breakpoint skipped: {bp.label or hex(bp.clean_addr)}"))
+        try:
+            self.backend.remove_breakpoint(bp.clean_addr)
+            self.backend.step()
+            self.backend.set_breakpoint(bp.clean_addr)
+            self.backend.resume()
+        except Exception as exc:
+            self.result_queue.put(('ERROR', f"Conditional breakpoint resume failed: {exc}"))
+        self._held_break_addr = None
+
+    def _find_breakpoint_for_pc(self, pc):
+        candidates = {pc & ~1, (pc - 2) & ~1, (pc - 4) & ~1}
+        for addr in candidates:
+            bp = self._breakpoints.get(addr)
+            if bp and bp.enabled:
+                return bp
+        return None
+
+    def _read_condition_context(self, bp):
+        context = {}
+        for name in [
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8",
+            "r9", "r10", "r11", "r12", "sp", "lr", "pc", "xpsr"
+        ]:
+            try:
+                context[name] = self.backend.read_core_register(name)
+                context[name.upper()] = context[name]
+            except Exception:
+                context[name] = 0
+                context[name.upper()] = 0
+
+        for name, sym in (bp.symbol_refs or {}).items():
+            try:
+                value = self._read_numeric_symbol(sym)
+                if value is not None:
+                    context[name] = value
+            except Exception:
+                pass
+        return context
+
+    def _read_numeric_symbol(self, sym):
+        size = getattr(sym, "size", 0) or 4
+        size = max(1, min(int(size), 8))
+        data = self.backend.read_bytes(sym.addr, size)
+        if not data or len(data) < size:
+            return None
+        tn = getattr(sym, "type_name", "").lower()
+        if "float" in tn and size == 4:
+            return struct.unpack("<f", data[:4])[0]
+        if "double" in tn and size == 8:
+            return struct.unpack("<d", data[:8])[0]
+        if "bool" in tn:
+            return 1 if data[0] else 0
+        signed = not ("uint" in tn or "unsigned" in tn or tn.startswith("u"))
+        return int.from_bytes(data[:size], "little", signed=signed)
+
+    def _read_regs_and_stack(self):
+        regs = {}
+        reg_names = [
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8",
+            "r9", "r10", "r11", "r12", "sp", "lr", "pc", "xpsr"
+        ]
+        for name in reg_names:
+            try:
+                regs[name] = self.backend.read_core_register(name)
+            except Exception:
+                regs[name] = 0
+
+        stack_bytes = b""
+        sp_val = regs.get("sp", 0)
+        if sp_val > 0x10000000:
+            try:
+                stack_bytes = self.backend.read_bytes(sp_val, 512) or b""
+            except Exception:
+                pass
+        return regs, stack_bytes
 
     # ==========================================
     # STL 解析引擎

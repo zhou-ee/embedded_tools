@@ -165,6 +165,17 @@ class PyOCDBackend:
             self.close()
             raise ConnectionError(f"USB Fatal Error: {e}")
 
+    def step(self):
+        if not self.target:
+            return False
+        try:
+            if self.target.is_halted():
+                self.target.step()
+            return True
+        except Exception as e:
+            self.close()
+            raise ConnectionError(f"USB Fatal Error: {e}")
+
     def reset(self):
         if not self.target: return
         try: self.target.reset()
@@ -199,14 +210,14 @@ class PyOCDBackend:
     def set_breakpoint(self, addr):
         if not self.target: return
         try:
-            self.target.set_breakpoint(addr)
+            self.target.set_breakpoint(addr & ~1)
         except Exception as e:
             print(f"PyOCD set_breakpoint failed: {e}")
 
     def remove_breakpoint(self, addr):
         if not self.target: return
         try:
-            self.target.remove_breakpoint(addr)
+            self.target.remove_breakpoint(addr & ~1)
         except Exception as e:
             print(f"PyOCD remove_breakpoint failed: {e}")
 
@@ -339,6 +350,14 @@ class OpenOCDBackend:
         except:
             return False
 
+    def step(self):
+        if not self.is_connected(): return False
+        try:
+            self.client.send_command("step")
+            return True
+        except:
+            return False
+
     def reset(self):
         if not self.is_connected(): return
         try:
@@ -355,9 +374,10 @@ class OpenOCDBackend:
             res = self.client.send_command(f"read_memory 0x{addr:X} 8 {size}").strip()
             if not res or "error" in res.lower():
                 return None
-            # 返回一系列空格分隔的 10 进制数
+            # 返回一系列数值，OpenOCD 版本不同可能是 10 进制、0x 十六进制或 Tcl list 文本。
             try:
-                return bytes(int(x) for x in res.split())
+                tokens = re.findall(r'0x[0-9a-fA-F]+|\b\d+\b', res)
+                return bytes(int(x, 0) & 0xFF for x in tokens[:size])
             except ValueError:
                 return None
         except:
@@ -378,14 +398,14 @@ class OpenOCDBackend:
         if not self.is_connected(): return
         try:
             # Thumb-2 常用 2 字节硬件断点
-            self.client.send_command(f"bp 0x{addr:X} 2 hw")
+            self.client.send_command(f"bp 0x{addr & ~1:X} 2 hw")
         except Exception as e:
             print(f"OpenOCD set_breakpoint failed: {e}")
 
     def remove_breakpoint(self, addr):
         if not self.is_connected(): return
         try:
-            self.client.send_command(f"rbp 0x{addr:X}")
+            self.client.send_command(f"rbp 0x{addr & ~1:X}")
         except Exception as e:
             print(f"OpenOCD remove_breakpoint failed: {e}")
 

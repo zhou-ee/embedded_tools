@@ -3,20 +3,21 @@ import sys
 import glob
 import json
 import re
+import shutil
 import multiprocessing
 from PyQt6.QtWidgets import (
     QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
     QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
-    QAbstractItemView, QInputDialog, QProgressDialog, QApplication,
+    QAbstractItemView, QInputDialog, QApplication,
     QComboBox, QLabel, QFrame, QTabWidget, QSpacerItem, QSizePolicy,
     QPlainTextEdit, QTreeView, QMenu
 )
 from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression
-from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QSyntaxHighlighter, \
+from PyQt6.QtGui import QKeySequence, QShortcut, QSyntaxHighlighter, \
     QTextCharFormat, QColor, QFont, QFileSystemModel
 
 from core.elf import ElfParser
-from core.types import SymbolInfo
+from core.types import DebugBreakpoint, SymbolInfo
 from workers.monitor import MonitorEngine
 from workers.flasher import FlashWorker
 from workers.builder import BuildWorker, TOOLS_DIR
@@ -151,6 +152,8 @@ class DebuggerWindow(QMainWindow):
         self.resize(1400, 850)
 
         self.elf_parser = None
+        self.all_symbols = []
+        self.symbol_lookup = {}
         self.current_firmware_path = None
         self.project_dir = ""
         self.tab_files = {}  # 跟踪编辑器打开的文件：editor_widget -> file_path
@@ -162,6 +165,8 @@ class DebuggerWindow(QMainWindow):
         self.flash_worker = None
         self.build_worker = None
         self._zombie_engines = []
+        self._bp_table_updating = False
+        self._settings_loading = False
 
         self.scope_data_queue = multiprocessing.Queue()
         self.scope_cmd_queue = multiprocessing.Queue()
@@ -184,6 +189,7 @@ class DebuggerWindow(QMainWindow):
 
         self.init_ui()
         self.load_settings()
+        self.on_backend_changed(self.cb_backend.currentText())
         self.apply_theme()
         
         # 快捷键支持
@@ -372,16 +378,17 @@ class DebuggerWindow(QMainWindow):
         
         bp_add_layout = QHBoxLayout()
         self.le_bp_addr = QLineEdit()
-        self.le_bp_addr.setPlaceholderText("Enter Breakpoint Address (e.g. 0x08001000) or Function Name...")
+        self.le_bp_addr.setPlaceholderText("Address/function, optional condition: main if r0 == 3")
         btn_add_bp = QPushButton("Add Breakpoint")
         btn_add_bp.clicked.connect(self.add_breakpoint_manually)
         bp_add_layout.addWidget(self.le_bp_addr)
         bp_add_layout.addWidget(btn_add_bp)
         bp_layout.addLayout(bp_add_layout)
         
-        self.tbl_breakpoints = AutoTableWidget(0, 3, [0.25, 0.55, 0.20])
-        self.tbl_breakpoints.setHorizontalHeaderLabels(["Address", "Symbol / Context", "Action"])
+        self.tbl_breakpoints = AutoTableWidget(0, 6, [0.10, 0.18, 0.26, 0.26, 0.10, 0.10])
+        self.tbl_breakpoints.setHorizontalHeaderLabels(["On", "Address", "Symbol", "Condition", "Hits", "Action"])
         self.tbl_breakpoints.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl_breakpoints.itemChanged.connect(self.on_breakpoint_item_changed)
         bp_layout.addWidget(self.tbl_breakpoints)
         self.debug_tabs.addTab(bp_widget, "Breakpoints")
 
@@ -444,49 +451,60 @@ class DebuggerWindow(QMainWindow):
             for file in files:
                 if file.lower() == "openocd.exe":
                     return os.path.join(root, file)
-        return ""
+        return shutil.which("openocd") or ""
 
     def scan_cfg_files(self):
+        self._settings_loading = True
         self.cb_cfg_file.blockSignals(True)
         self.cb_cfg_file.clear()
 
-        # 扫描用户配置目录
-        global_cfgs = glob.glob(os.path.join(self.global_cfg_dir, "*.cfg"))
-        for cfg in global_cfgs:
-            self.cb_cfg_file.addItem(f"[Global] {os.path.basename(cfg)}", os.path.normpath(cfg))
+        try:
+            # 扫描用户配置目录
+            global_cfgs = glob.glob(os.path.join(self.global_cfg_dir, "*.cfg"))
+            for cfg in global_cfgs:
+                self.cb_cfg_file.addItem(f"[Global] {os.path.basename(cfg)}", os.path.normpath(cfg))
 
-        # 扫描当前打开的项目目录
-        if self.project_dir:
-            project_cfgs = glob.glob(os.path.join(self.project_dir, "**", "*.cfg"), recursive=True)
-            for cfg in project_cfgs:
-                self.cb_cfg_file.addItem(
-                    f"[Project] {os.path.relpath(cfg, self.project_dir)}",
-                    os.path.normpath(cfg)
-                )
+            # 扫描当前打开的项目目录
+            if self.project_dir:
+                project_cfgs = glob.glob(os.path.join(self.project_dir, "**", "*.cfg"), recursive=True)
+                for cfg in project_cfgs:
+                    self.cb_cfg_file.addItem(
+                        f"[Project] {os.path.relpath(cfg, self.project_dir)}",
+                        os.path.normpath(cfg)
+                    )
 
-        # 恢复已保存的参数配置
-        if self.project_dir:
-            cfg_save_path = os.path.join(self.project_dir, ".arm_builder.json")
-            if os.path.exists(cfg_save_path):
-                try:
-                    with open(cfg_save_path, 'r') as f:
-                        data = json.load(f)
-                        saved_path = data.get("cfg_path")
-                        if saved_path:
-                            index = self.cb_cfg_file.findData(saved_path)
-                            if index != -1:
-                                self.cb_cfg_file.setCurrentIndex(index)
-                            else:
-                                if os.path.exists(saved_path):
-                                    self.cb_cfg_file.addItem(f"[External] {os.path.basename(saved_path)}", saved_path)
-                                    self.cb_cfg_file.setCurrentIndex(self.cb_cfg_file.count() - 1)
-                        self.cb_flash_mode.setCurrentText(data.get("flash_mode", "Run"))
-                        self.le_cmake_opts.setText(data.get("cmake_options", ""))
-                        backend_name = data.get("backend_type", "PyOCD")
-                        self.cb_backend.setCurrentText(backend_name)
-                except:
-                    pass
-        self.cb_cfg_file.blockSignals(False)
+            # 恢复已保存的参数配置
+            if self.project_dir:
+                cfg_save_path = os.path.join(self.project_dir, ".arm_builder.json")
+                if os.path.exists(cfg_save_path):
+                    try:
+                        with open(cfg_save_path, 'r', encoding='utf-8') as f:
+                            data = json.load(f)
+                            saved_path = data.get("cfg_path")
+                            if saved_path:
+                                index = self.cb_cfg_file.findData(saved_path)
+                                if index != -1:
+                                    self.cb_cfg_file.setCurrentIndex(index)
+                                else:
+                                    if os.path.exists(saved_path):
+                                        self.cb_cfg_file.addItem(f"[External] {os.path.basename(saved_path)}", saved_path)
+                                        self.cb_cfg_file.setCurrentIndex(self.cb_cfg_file.count() - 1)
+                            self.cb_flash_mode.setCurrentText(data.get("flash_mode", "Run"))
+                            self.le_cmake_opts.setText(data.get("cmake_options", ""))
+                            backend_name = data.get("backend_type", "PyOCD")
+                            self.cb_backend.setCurrentText(backend_name)
+                            target_type = data.get("target_type", self.target_type)
+                            if target_type is not None:
+                                self.target_type = str(target_type).strip()
+                                display = self.target_type if self.target_type else "Auto"
+                                self.btn_target.setText(f"Target: {display}")
+                            self.restore_breakpoints(data.get("breakpoints", []))
+                    except:
+                        pass
+        finally:
+            self.cb_cfg_file.blockSignals(False)
+            self._settings_loading = False
+        self.on_backend_changed(self.cb_backend.currentText())
 
     def browse_cfg(self):
         f, _ = QFileDialog.getOpenFileName(
@@ -503,25 +521,35 @@ class DebuggerWindow(QMainWindow):
             self.save_project_settings()
 
     def save_project_settings(self, *args):
+        if self._settings_loading:
+            return
         if not self.project_dir: return
         data = {
             "cfg_path": self.cb_cfg_file.currentData(),
             "flash_mode": self.cb_flash_mode.currentText(),
             "cmake_options": self.le_cmake_opts.text(),
-            "backend_type": self.cb_backend.currentText()
+            "backend_type": self.cb_backend.currentText(),
+            "target_type": self.target_type,
+            "breakpoints": self.serialize_breakpoints()
         }
         try:
-            with open(os.path.join(self.project_dir, ".arm_builder.json"), 'w') as f:
-                json.dump(data, f)
+            with open(os.path.join(self.project_dir, ".arm_builder.json"), 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
         except:
             pass
 
     def get_latest_elf(self):
         build_dir = os.path.join(self.project_dir, "build")
         if not os.path.exists(build_dir): return None
+        elfs = glob.glob(os.path.join(build_dir, "**", "*.elf"), recursive=True)
+        return max(elfs, key=os.path.getmtime) if elfs else None
+
+    def get_latest_firmware(self):
+        build_dir = os.path.join(self.project_dir, "build")
+        if not os.path.exists(build_dir): return None
         elfs = []
         for ext in ["*.elf", "*.hex", "*.bin"]:
-            elfs.extend(glob.glob(os.path.join(build_dir, ext)))
+            elfs.extend(glob.glob(os.path.join(build_dir, "**", ext), recursive=True))
         return max(elfs, key=os.path.getmtime) if elfs else None
 
     def get_backend_config(self):
@@ -544,6 +572,12 @@ class DebuggerWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, "Open CMake Project")
         if folder:
             self.project_dir = folder
+            self.elf_parser = None
+            self.current_firmware_path = None
+            self.all_symbols = []
+            self.symbol_lookup = {}
+            self.filter_symbols("")
+            self.restore_breakpoints([])
 
             user_cfg_dir = os.path.join(self.project_dir, "user_configs")
             if not os.path.exists(user_cfg_dir):
@@ -727,11 +761,11 @@ class DebuggerWindow(QMainWindow):
 
     def execute_flash(self):
         mode = self.cb_flash_mode.currentText()
-        real_elf = ""
+        firmware = ""
 
         if "Erase" not in mode:
-            real_elf = self.get_latest_elf()
-            if not real_elf:
+            firmware = self.get_latest_firmware()
+            if not firmware:
                 self.append_log("<span style='color: #e06c75;'>[Error] No compiled .elf/.hex found in build/.</span><br>")
                 self.btn_build.setEnabled(True)
                 self.btn_flash.setEnabled(True)
@@ -741,7 +775,7 @@ class DebuggerWindow(QMainWindow):
         self.btn_flash.setEnabled(False)
 
         config = self.get_backend_config()
-        self.flash_worker = FlashWorker(config, real_elf, mode)
+        self.flash_worker = FlashWorker(config, firmware, mode)
         self.flash_worker.log_signal.connect(self.append_log)
         self.flash_worker.finished_signal.connect(self.on_flash_finished)
         self.flash_worker.start()
@@ -764,15 +798,18 @@ class DebuggerWindow(QMainWindow):
             # 使用高性能 ElfParser 解析 DWARF 行号索引和符号表
             self.elf_parser = ElfParser(elf_path)
             self.all_symbols = self.elf_parser.parse()
+            self.symbol_lookup = {s.name: s for s in self.all_symbols}
             self.filter_symbols("")
             
             self.statusBar().showMessage(
                 f"Loaded {len(self.all_symbols)} symbols, {len(self.elf_parser.functions)} functions from {os.path.basename(elf_path)}"
             )
             self.tree_watch.load_global_types(self.elf_parser.structs_layout)
+            self.refresh_breakpoint_symbol_refs()
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to parse ELF symbols:\n{e}")
             self.current_firmware_path = None
+            self.symbol_lookup = {}
 
     def filter_symbols(self, txt):
         if not hasattr(self, 'all_symbols'): return
@@ -826,6 +863,8 @@ class DebuggerWindow(QMainWindow):
             except: pass
             try: self.engine.sig_regs_and_stack.disconnect()
             except: pass
+            try: self.engine.sig_breakpoint_hit.disconnect()
+            except: pass
 
             self._zombie_engines.append(self.engine)
             zombie_ref = self.engine
@@ -853,14 +892,14 @@ class DebuggerWindow(QMainWindow):
             self.engine.sig_data.connect(self.tree_watch.update_data)
             self.engine.sig_error.connect(self.on_monitor_error)
             self.engine.sig_regs_and_stack.connect(self.on_regs_and_stack_received)
+            self.engine.sig_breakpoint_hit.connect(self.on_breakpoint_hit)
 
             self.engine.start()
             self.sync_engine_targets()
 
             # 同步 breakpoints
-            for row in range(self.tbl_breakpoints.rowCount()):
-                addr = self.tbl_breakpoints.item(row, 0).data(Qt.ItemDataRole.UserRole)
-                if addr: self.engine.set_breakpoint(addr)
+            for bp in self.iter_breakpoints():
+                self.engine.set_breakpoint(bp)
 
             self.btn_monitor.setText("⏹ Stop Monitor")
             self.btn_monitor.setObjectName("btn_monitor_active")
@@ -985,86 +1024,277 @@ class DebuggerWindow(QMainWindow):
         m = QMenu()
         m.addAction("Add to Watch Tree", lambda: self.tree_watch.add_symbol(sym))
         m.addAction("Set Breakpoint here", lambda: self.add_breakpoint(sym.addr, sym.name))
+        m.addAction("Set Conditional Breakpoint...", lambda: self.add_conditional_breakpoint(sym.addr, sym.name))
         m.exec(self.tbl_syms.viewport().mapToGlobal(pos))
 
     def add_breakpoint_manually(self):
         txt = self.le_bp_addr.text().strip()
         if not txt: return
-        
+
+        target_text, condition = self._split_breakpoint_input(txt)
+        addr, ctx = self.resolve_breakpoint_target(target_text)
+        if addr is None:
+            QMessageBox.warning(self, "Breakpoint Error", f"Cannot resolve address or function '{target_text}'")
+            return
+
+        self.add_breakpoint(addr, ctx, condition)
+        self.le_bp_addr.clear()
+
+    def add_conditional_breakpoint(self, addr, context_name=""):
+        condition, ok = QInputDialog.getText(
+            self,
+            "Conditional Breakpoint",
+            "Stop only when this expression is true:",
+            text=""
+        )
+        if ok:
+            self.add_breakpoint(addr, context_name, condition.strip())
+
+    def _split_breakpoint_input(self, text):
+        match = re.search(r"\s+if\s+", text, flags=re.IGNORECASE)
+        if not match:
+            return text.strip(), ""
+        return text[:match.start()].strip(), text[match.end():].strip()
+
+    def resolve_breakpoint_target(self, text):
         addr = None
-        ctx = txt
-        
+        ctx = text
+
         # 优先尝试从输入解析十六进制地址
-        if txt.lower().startswith("0x"):
+        if text.lower().startswith("0x"):
             try:
-                addr = int(txt, 16)
+                addr = int(text, 16)
             except:
                 pass
         else:
             try:
-                addr = int(txt, 10)
+                addr = int(text, 10)
             except:
                 pass
-                
+
         # 其次在 ELF 符号里做文本检索 (查找函数名)
         if addr is None and self.elf_parser:
             # 在符号/函数列表中查找完全匹配的函数
             found = False
             for f in self.elf_parser.functions:
-                if f['name'] == txt:
+                if f['name'] == text:
                     addr = f['start']
                     ctx = f['name']
                     found = True
                     break
             if not found:
                 for s in self.all_symbols:
-                    if s.name == txt:
+                    if s.name == text:
                         addr = s.addr
                         ctx = s.name
                         found = True
                         break
+        return (addr & ~1, ctx) if addr is not None else (None, text)
 
-        if addr is None:
-            QMessageBox.warning(self, "Breakpoint Error", f"Cannot resolve address or function '{txt}'")
-            return
-            
-        self.add_breakpoint(addr, ctx)
-        self.le_bp_addr.clear()
-
-    def add_breakpoint(self, addr, context_name=""):
+    def add_breakpoint(self, addr, context_name="", condition="", enabled=True, hit_count=0, save=True):
+        addr = addr & ~1
         # 检查是否重复
         for row in range(self.tbl_breakpoints.rowCount()):
-            existing_addr = self.tbl_breakpoints.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            existing_addr = self.tbl_breakpoints.item(row, 1).data(Qt.ItemDataRole.UserRole)
             if existing_addr == addr:
+                if condition:
+                    cond_item = self.tbl_breakpoints.item(row, 3)
+                    if cond_item:
+                        cond_item.setText(condition)
+                        self.on_breakpoint_item_changed(cond_item)
                 return
 
         row = self.tbl_breakpoints.rowCount()
         self.tbl_breakpoints.insertRow(row)
-        
-        addr_item = QTableWidgetItem(f"0x{addr:08X}")
-        addr_item.setData(Qt.ItemDataRole.UserRole, addr)
-        self.tbl_breakpoints.setItem(row, 0, addr_item)
-        self.tbl_breakpoints.setItem(row, 1, QTableWidgetItem(context_name or "Manual"))
-        
+
+        bp = self.create_breakpoint(addr, context_name or "Manual", condition, enabled, hit_count)
+        self._bp_table_updating = True
+
+        enabled_item = QTableWidgetItem("")
+        enabled_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsUserCheckable)
+        enabled_item.setCheckState(Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked)
+        enabled_item.setData(Qt.ItemDataRole.UserRole, bp)
+        self.tbl_breakpoints.setItem(row, 0, enabled_item)
+
+        addr_item = QTableWidgetItem(f"0x{bp.clean_addr:08X}")
+        addr_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        addr_item.setData(Qt.ItemDataRole.UserRole, bp.clean_addr)
+        addr_item.setData(Qt.ItemDataRole.UserRole + 1, bp)
+        self.tbl_breakpoints.setItem(row, 1, addr_item)
+
+        label_item = QTableWidgetItem(bp.label)
+        label_item.setData(Qt.ItemDataRole.UserRole, bp.clean_addr)
+        self.tbl_breakpoints.setItem(row, 2, label_item)
+
+        cond_item = QTableWidgetItem(bp.condition)
+        cond_item.setData(Qt.ItemDataRole.UserRole, bp.clean_addr)
+        self.tbl_breakpoints.setItem(row, 3, cond_item)
+
+        hit_item = QTableWidgetItem(str(bp.hit_count))
+        hit_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        self.tbl_breakpoints.setItem(row, 4, hit_item)
+
         btn_del = QPushButton("Delete")
         btn_del.setStyleSheet("background-color: #dc2626; color: white; padding: 2px 6px;")
-        btn_del.clicked.connect(lambda: self.remove_breakpoint_row(addr))
-        self.tbl_breakpoints.setCellWidget(row, 2, btn_del)
+        btn_del.clicked.connect(lambda: self.remove_breakpoint_row(bp.clean_addr))
+        self.tbl_breakpoints.setCellWidget(row, 5, btn_del)
+
+        self._bp_table_updating = False
 
         if self.engine and self.engine.isRunning():
-            self.engine.set_breakpoint(addr)
-            self.statusBar().showMessage(f"Breakpoint set at 0x{addr:08X}")
+            self.engine.set_breakpoint(bp)
+            self.statusBar().showMessage(f"Breakpoint set at 0x{bp.clean_addr:08X}")
+        if save:
+            self.save_project_settings()
+
+    def create_breakpoint(self, addr, label="", condition="", enabled=True, hit_count=0):
+        refs = self.collect_condition_symbol_refs(condition)
+        return DebugBreakpoint(
+            addr=addr & ~1,
+            label=label or "Manual",
+            condition=condition.strip(),
+            enabled=enabled,
+            hit_count=hit_count,
+            symbol_refs=refs
+        )
+
+    def collect_condition_symbol_refs(self, condition):
+        refs = {}
+        if not condition or not self.symbol_lookup:
+            return refs
+        reserved = {
+            "and", "or", "not", "true", "false", "True", "False",
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8",
+            "r9", "r10", "r11", "r12", "sp", "lr", "pc", "xpsr",
+            "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8",
+            "R9", "R10", "R11", "R12", "SP", "LR", "PC", "XPSR"
+        }
+        for name in set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", condition)):
+            if name in reserved:
+                continue
+            sym = self.symbol_lookup.get(name)
+            if sym:
+                refs[name] = sym
+        return refs
+
+    def refresh_breakpoint_symbol_refs(self):
+        if self.tbl_breakpoints.rowCount() == 0:
+            return
+        pending_updates = []
+        self._bp_table_updating = True
+        try:
+            for row in range(self.tbl_breakpoints.rowCount()):
+                bp = self.get_breakpoint_from_row(row)
+                if not bp:
+                    continue
+                self.tbl_breakpoints.item(row, 0).setData(Qt.ItemDataRole.UserRole, bp)
+                self.tbl_breakpoints.item(row, 1).setData(Qt.ItemDataRole.UserRole + 1, bp)
+                pending_updates.append(bp)
+        finally:
+            self._bp_table_updating = False
+
+        if self.engine and self.engine.isRunning():
+            for bp in pending_updates:
+                self.engine.update_breakpoint(bp)
+
+    def get_breakpoint_from_row(self, row):
+        if row < 0 or row >= self.tbl_breakpoints.rowCount():
+            return None
+        addr_item = self.tbl_breakpoints.item(row, 1)
+        enabled_item = self.tbl_breakpoints.item(row, 0)
+        label_item = self.tbl_breakpoints.item(row, 2)
+        cond_item = self.tbl_breakpoints.item(row, 3)
+        hit_item = self.tbl_breakpoints.item(row, 4)
+        if not addr_item:
+            return None
+        addr = addr_item.data(Qt.ItemDataRole.UserRole)
+        label = label_item.text().strip() if label_item else ""
+        condition = cond_item.text().strip() if cond_item else ""
+        enabled = enabled_item.checkState() == Qt.CheckState.Checked if enabled_item else True
+        try:
+            hit_count = int(hit_item.text()) if hit_item else 0
+        except:
+            hit_count = 0
+        return self.create_breakpoint(addr, label, condition, enabled, hit_count)
+
+    def on_breakpoint_item_changed(self, item):
+        if self._bp_table_updating or not item:
+            return
+        row = item.row()
+        bp = self.get_breakpoint_from_row(row)
+        if not bp:
+            return
+
+        self._bp_table_updating = True
+        self.tbl_breakpoints.item(row, 0).setData(Qt.ItemDataRole.UserRole, bp)
+        self.tbl_breakpoints.item(row, 1).setData(Qt.ItemDataRole.UserRole + 1, bp)
+        self._bp_table_updating = False
+
+        if self.engine and self.engine.isRunning():
+            self.engine.update_breakpoint(bp)
+        self.save_project_settings()
+
+    def on_breakpoint_hit(self, payload):
+        addr = int(payload.get("addr", 0)) & ~1
+        hit_count = int(payload.get("hit_count", 0))
+        for row in range(self.tbl_breakpoints.rowCount()):
+            item = self.tbl_breakpoints.item(row, 1)
+            if item and item.data(Qt.ItemDataRole.UserRole) == addr:
+                self._bp_table_updating = True
+                hit_item = self.tbl_breakpoints.item(row, 4)
+                if hit_item:
+                    hit_item.setText(str(hit_count))
+                self._bp_table_updating = False
+                self.debug_tabs.setCurrentIndex(1)
+                break
 
     def remove_breakpoint_row(self, addr):
+        addr = addr & ~1
         for row in range(self.tbl_breakpoints.rowCount()):
-            row_addr = self.tbl_breakpoints.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            row_addr = self.tbl_breakpoints.item(row, 1).data(Qt.ItemDataRole.UserRole)
             if row_addr == addr:
                 self.tbl_breakpoints.removeRow(row)
                 break
-                
+
         if self.engine and self.engine.isRunning():
             self.engine.remove_breakpoint(addr)
             self.statusBar().showMessage(f"Breakpoint cleared at 0x{addr:08X}")
+        self.save_project_settings()
+
+    def iter_breakpoints(self):
+        for row in range(self.tbl_breakpoints.rowCount()):
+            bp = self.get_breakpoint_from_row(row)
+            if bp:
+                yield bp
+
+    def serialize_breakpoints(self):
+        return [
+            {
+                "addr": bp.clean_addr,
+                "label": bp.label,
+                "condition": bp.condition,
+                "enabled": bp.enabled,
+                "hit_count": bp.hit_count,
+            }
+            for bp in self.iter_breakpoints()
+        ]
+
+    def restore_breakpoints(self, items):
+        self._bp_table_updating = True
+        self.tbl_breakpoints.setRowCount(0)
+        self._bp_table_updating = False
+        for item in items or []:
+            try:
+                self.add_breakpoint(
+                    int(item.get("addr", 0)) & ~1,
+                    item.get("label", "Manual"),
+                    item.get("condition", ""),
+                    bool(item.get("enabled", True)),
+                    int(item.get("hit_count", 0)),
+                    save=False,
+                )
+            except:
+                pass
 
     # ==========================================
     # 核心新特性：回溯机制 (Stack Backtrace)
