@@ -1,0 +1,418 @@
+import logging
+import os
+import sys
+import subprocess
+import shutil
+import time
+import socket
+import re
+
+# 陷阱式导入，防止没有安装 pyocd 的环境导致整个应用闪退
+try:
+    from pyocd.core.helpers import ConnectHelper
+    from pyocd.core.exceptions import TransferError, TransferTimeoutError
+    PYOCD_AVAILABLE = True
+except ImportError:
+    PYOCD_AVAILABLE = False
+    TransferError = Exception
+    TransferTimeoutError = Exception
+
+logging.getLogger("pyocd").setLevel(logging.WARNING)
+
+
+# ==========================================
+# OpenOCD TCP Tcl RPC 客户端
+# ==========================================
+class OpenOCDClient:
+    def __init__(self, host="127.0.0.1", port=6666):
+        self.host = host
+        self.port = port
+        self.sock = None
+
+    def connect(self):
+        try:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.sock.settimeout(2.0)
+            self.sock.connect((self.host, self.port))
+            return True
+        except Exception:
+            self.sock = None
+            return False
+
+    def close(self):
+        if self.sock:
+            try:
+                self.sock.close()
+            except:
+                pass
+            self.sock = None
+
+    def send_command(self, cmd):
+        if not self.sock:
+            raise ConnectionError("Not connected to OpenOCD")
+        try:
+            # 发送以 0x1a (Ctrl+Z) 结尾的命令
+            self.sock.sendall(cmd.encode('utf-8') + b'\x1a')
+            
+            # 接收以 0x1a 结尾的返回值
+            response = bytearray()
+            while True:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    break
+                response.extend(chunk)
+                if response and response[-1] == 0x1a:
+                    break
+            if response and response[-1] == 0x1a:
+                response.pop()  # 移去结尾的 0x1a
+            return response.decode('utf-8', 'replace')
+        except Exception as e:
+            self.close()
+            raise ConnectionError(f"OpenOCD Tcl RPC communication error: {e}")
+
+
+# ==========================================
+# PyOCD 底层接口实现
+# ==========================================
+class PyOCDBackend:
+    def __init__(self, target_type=None):
+        self.target_type = target_type if (target_type and target_type.strip()) else None
+        self.session = None
+        self.target = None
+
+        self.objcopy = shutil.which("arm-none-eabi-objcopy") or shutil.which("objcopy")
+        self.pyocd_exe = shutil.which("pyocd")
+        self.use_module_call = False
+        if not self.pyocd_exe:
+            self.pyocd_exe = sys.executable
+            self.use_module_call = True
+
+    def probe_check(self):
+        if not PYOCD_AVAILABLE:
+            return False
+        try:
+            cmd = [self.pyocd_exe, "-m", "pyocd", "list"] if self.use_module_call else [self.pyocd_exe, "list"]
+            startupinfo = subprocess.STARTUPINFO() if os.name == 'nt' else None
+            if startupinfo: startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+
+            process = subprocess.run(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, startupinfo=startupinfo,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+                timeout=3
+            )
+            out = process.stdout.lower()
+            if "no available debug probes" in out or "0 probes" in out:
+                return False
+            return True
+        except Exception:
+            return False
+
+    def connect(self, mode="attach"):
+        if not PYOCD_AVAILABLE:
+            raise ImportError("pyocd is not installed in the current environment.")
+        if self.session and self.session.is_open:
+            return True
+        try:
+            self.session = ConnectHelper.session_with_chosen_probe(
+                target_override=self.target_type,
+                options={"connect_mode": mode, "resume_on_disconnect": False, "frequency": 4000000}
+            )
+            self.session.open()
+            self.target = self.session.target
+            if mode == "attach" and self.target.is_halted():
+                self.target.resume()
+            return True
+        except Exception as e:
+            self.close()
+            return False
+
+    def close(self):
+        if self.session:
+            try: self.session.close()
+            except: pass
+        self.session = None
+        self.target = None
+
+    def is_connected(self):
+        return self.session is not None and self.session.is_open
+
+    def is_halted(self):
+        if not self.target: return False
+        try:
+            return self.target.is_halted()
+        except (TransferError, TransferTimeoutError):
+            return False
+        except Exception as e:
+            self.close()
+            raise ConnectionError(f"USB Fatal Error: {e}")
+
+    def halt(self):
+        if not self.target: return False
+        try:
+            if not self.target.is_halted(): self.target.halt()
+            return True
+        except Exception as e:
+            self.close()
+            raise ConnectionError(f"USB Fatal Error: {e}")
+
+    def resume(self):
+        if not self.target: return False
+        try:
+            if self.target.is_halted(): self.target.resume()
+            return True
+        except Exception as e:
+            self.close()
+            raise ConnectionError(f"USB Fatal Error: {e}")
+
+    def reset(self):
+        if not self.target: return
+        try: self.target.reset()
+        except Exception as e:
+            self.close()
+            raise ConnectionError(f"USB Fatal Error: {e}")
+
+    def read_bytes(self, addr, size):
+        if not self.target:
+            raise ConnectionError("Target not connected")
+        try:
+            data_list = self.target.read_memory_block8(addr, size)
+            return bytes(data_list)
+        except (TransferError, TransferTimeoutError):
+            return None
+        except Exception as e:
+            self.close()
+            raise ConnectionError(f"USB Fatal Error: {e}")
+
+    def write_bytes(self, addr, data: bytes):
+        if not self.target:
+            raise ConnectionError("Target not connected")
+        try:
+            self.target.write_memory_block8(addr, list(data))
+            return True
+        except (TransferError, TransferTimeoutError):
+            return False
+        except Exception as e:
+            self.close()
+            raise ConnectionError(f"USB Fatal Error: {e}")
+
+    def set_breakpoint(self, addr):
+        if not self.target: return
+        try:
+            self.target.set_breakpoint(addr)
+        except Exception as e:
+            print(f"PyOCD set_breakpoint failed: {e}")
+
+    def remove_breakpoint(self, addr):
+        if not self.target: return
+        try:
+            self.target.remove_breakpoint(addr)
+        except Exception as e:
+            print(f"PyOCD remove_breakpoint failed: {e}")
+
+    def read_core_register(self, name):
+        if not self.target: return 0
+        try:
+            # pyocd target read_core_register accepts register string name (lowercase)
+            return self.target.read_core_register(name.lower())
+        except Exception:
+            return 0
+
+
+# ==========================================
+# OpenOCD 底层接口实现
+# ==========================================
+class OpenOCDBackend:
+    def __init__(self, target_type=None, cfg_file=None, openocd_exe=None):
+        self.target_type = target_type
+        self.cfg_file = cfg_file
+        self.openocd_exe = openocd_exe or shutil.which("openocd") or "openocd"
+        self.client = OpenOCDClient()
+        self.proc = None
+        self.is_connected_flag = False
+
+    def probe_check(self):
+        # 只要能找到 OpenOCD 可执行文件，即判定可用
+        # 如果提供了 cfg 路径则检测其是否存在
+        if not shutil.which(self.openocd_exe) and not os.path.exists(self.openocd_exe):
+            return False
+        return True
+
+    def connect(self, mode="attach"):
+        # 1. 尝试直接连接已有的 OpenOCD 守护进程 (避免多实例冲突)
+        if self.client.connect():
+            try:
+                self.client.send_command("init")
+                self.client.send_command("poll")
+                self.is_connected_flag = True
+                return True
+            except:
+                self.client.close()
+
+        # 2. 本地不存在运行实例，生成子进程打开 OpenOCD
+        if not self.cfg_file or not os.path.exists(self.cfg_file):
+            return False
+
+        cmd = [self.openocd_exe, "-f", self.cfg_file]
+        # 添加内置的 scripts 查询路径
+        exe_dir = os.path.dirname(self.openocd_exe)
+        script_dir_1 = os.path.abspath(os.path.join(exe_dir, "..", "share", "openocd", "scripts"))
+        script_dir_2 = os.path.abspath(os.path.join(exe_dir, "scripts"))
+        if os.path.exists(script_dir_1):
+            cmd += ["-s", script_dir_1]
+        elif os.path.exists(script_dir_2):
+            cmd += ["-s", script_dir_2]
+
+        try:
+            startupinfo = subprocess.STARTUPINFO() if os.name == 'nt' else None
+            if startupinfo: startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            self.proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                startupinfo=startupinfo,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+            )
+            
+            # 等待 1.5 秒确保 OpenOCD 启动及占用 USB 设备完毕
+            time.sleep(1.5)
+            
+            if self.client.connect():
+                try:
+                    self.client.send_command("init")
+                    self.client.send_command("poll")
+                    self.is_connected_flag = True
+                    return True
+                except Exception as e:
+                    print(f"OpenOCD Tcl init failed: {e}")
+            
+            self.close()
+            return False
+        except Exception as e:
+            print(f"OpenOCD subprocess start failed: {e}")
+            self.close()
+            return False
+
+    def close(self):
+        self.client.close()
+        self.is_connected_flag = False
+        if self.proc:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=1.0)
+            except:
+                try: self.proc.kill()
+                except: pass
+            self.proc = None
+
+    def is_connected(self):
+        return self.is_connected_flag
+
+    def is_halted(self):
+        if not self.is_connected(): return False
+        try:
+            # 查询状态，标准返回诸如 "halted" / "running"
+            res = self.client.send_command("[target current] curstate").strip()
+            if "halted" in res:
+                return True
+            if not res: # 如果没拿到结果，用 poll 备用
+                poll_res = self.client.send_command("poll")
+                if "halted" in poll_res.lower():
+                    return True
+            return False
+        except:
+            return False
+
+    def halt(self):
+        if not self.is_connected(): return False
+        try:
+            self.client.send_command("halt")
+            return True
+        except:
+            return False
+
+    def resume(self):
+        if not self.is_connected(): return False
+        try:
+            self.client.send_command("resume")
+            return True
+        except:
+            return False
+
+    def reset(self):
+        if not self.is_connected(): return
+        try:
+            self.client.send_command("reset run")
+        except:
+            pass
+
+    def read_bytes(self, addr, size):
+        if not self.is_connected():
+            raise ConnectionError("Not connected")
+        try:
+            # Tcl RPC 命令：read_memory address width count
+            # 这里宽度使用 8 bits，数量为 size
+            res = self.client.send_command(f"read_memory 0x{addr:X} 8 {size}").strip()
+            if not res or "error" in res.lower():
+                return None
+            # 返回一系列空格分隔的 10 进制数
+            try:
+                return bytes(int(x) for x in res.split())
+            except ValueError:
+                return None
+        except:
+            return None
+
+    def write_bytes(self, addr, data: bytes):
+        if not self.is_connected():
+            raise ConnectionError("Not connected")
+        try:
+            # Tcl RPC 命令：write_memory address width {data_list}
+            data_str = " ".join(str(b) for b in data)
+            self.client.send_command(f"write_memory 0x{addr:X} 8 {{{data_str}}}")
+            return True
+        except:
+            return False
+
+    def set_breakpoint(self, addr):
+        if not self.is_connected(): return
+        try:
+            # Thumb-2 常用 2 字节硬件断点
+            self.client.send_command(f"bp 0x{addr:X} 2 hw")
+        except Exception as e:
+            print(f"OpenOCD set_breakpoint failed: {e}")
+
+    def remove_breakpoint(self, addr):
+        if not self.is_connected(): return
+        try:
+            self.client.send_command(f"rbp 0x{addr:X}")
+        except Exception as e:
+            print(f"OpenOCD remove_breakpoint failed: {e}")
+
+    def read_core_register(self, name):
+        if not self.is_connected(): return 0
+        try:
+            # Tcl RPC 命令：reg [name]
+            # 返回文本格式如 "pc (/32): 0x08000100"
+            res = self.client.send_command(f"reg {name.lower()}").strip()
+            m = re.search(r'0x[0-9a-fA-F]+', res)
+            if m:
+                return int(m.group(0), 16)
+            return 0
+        except Exception:
+            return 0
+
+
+# ==========================================
+# 调试后端工厂方法
+# ==========================================
+def create_backend(config):
+    backend_type = config.get("backend", "pyocd").lower()
+    target_type = config.get("target_type")
+    cfg_file = config.get("cfg_file")
+    openocd_exe = config.get("openocd_path")
+
+    if backend_type == "openocd":
+        return OpenOCDBackend(target_type=target_type, cfg_file=cfg_file, openocd_exe=openocd_exe)
+    else:
+        return PyOCDBackend(target_type=target_type)

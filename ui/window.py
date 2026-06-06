@@ -1,0 +1,1264 @@
+import os
+import sys
+import glob
+import json
+import re
+import multiprocessing
+from PyQt6.QtWidgets import (
+    QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
+    QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
+    QAbstractItemView, QInputDialog, QProgressDialog, QApplication,
+    QComboBox, QLabel, QFrame, QTabWidget, QSpacerItem, QSizePolicy,
+    QPlainTextEdit, QTreeView, QMenu
+)
+from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression
+from PyQt6.QtGui import QIcon, QKeySequence, QShortcut, QSyntaxHighlighter, \
+    QTextCharFormat, QColor, QFont, QFileSystemModel
+
+from core.elf import ElfParser
+from core.types import SymbolInfo
+from workers.monitor import MonitorEngine
+from workers.flasher import FlashWorker
+from workers.builder import BuildWorker, TOOLS_DIR
+from ui.watch_tree import WatchTreeWidget
+from ui.theme_manager import ThemeManager
+from ui.components import AutoTableWidget
+
+
+# ----------------- C/C++ 语法高亮类 -----------------
+class CCppHighlighter(QSyntaxHighlighter):
+    def __init__(self, document):
+        super().__init__(document)
+        self.highlightingRules = []
+
+        keywordFormat = QTextCharFormat()
+        keywordFormat.setForeground(QColor("#cf8e6d"))
+        keywordFormat.setFontWeight(QFont.Weight.Bold)
+        keywords = ["return", "if", "else", "for", "while", "do", "switch",
+                    "case", "default", "break", "continue", "struct", "class",
+                    "public", "private", "protected", "static", "const",
+                    "inline", "namespace", "using", "template", "typename",
+                    "new", "delete", "sizeof", "typedef", "virtual", "override",
+                    "extern", "volatile", "nullptr"]
+        for word in keywords:
+            self.highlightingRules.append(
+                (QRegularExpression(rf"\b{word}\b"), keywordFormat))
+
+        typeFormat = QTextCharFormat()
+        typeFormat.setForeground(QColor("#b3ae60"))
+        types = ["int", "float", "double", "char", "void", "bool", "unsigned",
+                 "signed", "short", "long", "size_t", "uint8_t", "uint16_t",
+                 "uint32_t", "int8_t", "int16_t", "int32_t", "auto"]
+        for word in types:
+            self.highlightingRules.append(
+                (QRegularExpression(rf"\b{word}\b"), typeFormat))
+
+        preprocessorFormat = QTextCharFormat()
+        preprocessorFormat.setForeground(QColor("#b3ae60"))
+        self.highlightingRules.append(
+            (QRegularExpression(r"#[^\n]*"), preprocessorFormat))
+
+        functionFormat = QTextCharFormat()
+        functionFormat.setForeground(QColor("#56a8f5"))
+        self.highlightingRules.append(
+            (QRegularExpression(r"\b[A-Za-z0-9_]+(?=\()"), functionFormat))
+
+        numberFormat = QTextCharFormat()
+        numberFormat.setForeground(QColor("#2aacb8"))
+        self.highlightingRules.append((QRegularExpression(
+            r"\b[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?([fFlL]?)\b"), numberFormat))
+        self.highlightingRules.append(
+            (QRegularExpression(r"\B\.[0-9]+([eE][+-]?[0-9]+)?([fFlL]?)\b"),
+             numberFormat))
+        self.highlightingRules.append(
+            (QRegularExpression(r"\b0[xX][0-9a-fA-F]+\b"), numberFormat))
+
+        stringFormat = QTextCharFormat()
+        stringFormat.setForeground(QColor("#6aab73"))
+        self.highlightingRules.append(
+            (QRegularExpression(r"\"[^\"]*\""), stringFormat))
+        self.highlightingRules.append(
+            (QRegularExpression(r"\'[^\']*\'"), stringFormat))
+
+        self.singleLineCommentFormat = QTextCharFormat()
+        self.singleLineCommentFormat.setForeground(QColor("#7a7e85"))
+        self.singleLineCommentFormat.setFontItalic(True)
+        self.highlightingRules.append(
+            (QRegularExpression(r"//[^\n]*"), self.singleLineCommentFormat))
+
+        self.multiLineCommentFormat = QTextCharFormat()
+        self.multiLineCommentFormat.setForeground(QColor("#7a7e85"))
+        self.multiLineCommentFormat.setFontItalic(True)
+        self.commentStartExpression = QRegularExpression(r"/\*")
+        self.commentEndExpression = QRegularExpression(r"\*/")
+
+    def highlightBlock(self, text):
+        for pattern, fmt in self.highlightingRules:
+            matchIterator = pattern.globalMatch(text)
+            while matchIterator.hasNext():
+                match = matchIterator.next()
+                self.setFormat(match.capturedStart(), match.capturedLength(), fmt)
+
+        self.setCurrentBlockState(0)
+        startIndex = 0
+        if self.previousBlockState() != 1:
+            match = self.commentStartExpression.match(text)
+            startIndex = match.capturedStart()
+
+        while startIndex >= 0:
+            match = self.commentEndExpression.match(text, startIndex)
+            endIndex = match.capturedStart()
+            commentLength = 0
+            if endIndex == -1:
+                self.setCurrentBlockState(1)
+                commentLength = len(text) - startIndex
+            else:
+                commentLength = endIndex - startIndex + match.capturedLength()
+            self.setFormat(startIndex, commentLength, self.multiLineCommentFormat)
+            match = self.commentStartExpression.match(text, startIndex + commentLength)
+            startIndex = match.capturedStart()
+
+
+# ----------------- 带宽高带宽容性判定 -----------------
+def check_bandwidth_feasibility(addr_size_list, freq):
+    if not addr_size_list:
+        return True
+    sorted_items = sorted(addr_size_list, key=lambda x: x[0])
+    total_bytes = 0
+    num_blocks = 1
+    curr_start = sorted_items[0][0]
+    curr_end = curr_start + max(4, sorted_items[0][1])
+
+    for addr, size in sorted_items[1:]:
+        s = max(4, size)
+        if addr - curr_end <= 256:
+            curr_end = max(curr_end, addr + s)
+        else:
+            total_bytes += (curr_end - curr_start)
+            curr_start = addr
+            curr_end = addr + s
+            num_blocks += 1
+    total_bytes += (curr_end - curr_start)
+
+    virtual_bytes_per_read = total_bytes + (num_blocks * 375)
+    return (virtual_bytes_per_read * freq) <= 750000
+
+
+class DebuggerWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Embedded Development Suite (Ozone LinkScope)")
+        self.resize(1400, 850)
+
+        self.elf_parser = None
+        self.current_firmware_path = None
+        self.project_dir = ""
+        self.tab_files = {}  # 跟踪编辑器打开的文件：editor_widget -> file_path
+        self.openocd_path = self.auto_detect_openocd()
+        self.flash_pending = False
+        
+        self.target_type = ""
+        self.engine = None
+        self.flash_worker = None
+        self.build_worker = None
+        self._zombie_engines = []
+
+        self.scope_data_queue = multiprocessing.Queue()
+        self.scope_cmd_queue = multiprocessing.Queue()
+        self.scope_process = None
+        self.scope_symbols = []
+        self.current_scope_freq = 50
+
+        # 用户配置参数保存路径
+        self.global_cfg_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "user_configs")
+        if not os.path.exists(self.global_cfg_dir):
+            try: os.makedirs(self.global_cfg_dir)
+            except: pass
+
+        self.scope_poll_timer = QTimer()
+        self.scope_poll_timer.timeout.connect(self.poll_scope_cmds)
+        self.scope_poll_timer.start(100)
+
+        self.default_palette = QApplication.palette()
+        self.is_dark_mode = True
+
+        self.init_ui()
+        self.load_settings()
+        self.apply_theme()
+        
+        # 快捷键支持
+        shortcut_save = QShortcut(QKeySequence("Ctrl+S"), self)
+        shortcut_save.activated.connect(self.save_current_file)
+        shortcut_build = QShortcut(QKeySequence("Ctrl+B"), self)
+        shortcut_build.activated.connect(self.start_build)
+
+    # ----------------- UI 布局构建 -----------------
+    def init_ui(self):
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+        main_layout = QVBoxLayout(central_widget)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        # ================= 1. 顶部控制工具栏 =================
+        toolbar_frame = QFrame()
+        toolbar_frame.setObjectName("ToolbarFrame")
+        toolbar_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        toolbar_layout = QVBoxLayout(toolbar_frame)
+        toolbar_layout.setContentsMargins(15, 8, 15, 8)
+        toolbar_layout.setSpacing(8)
+
+        # -- Toolbar Row 1: 项目与构建操作 --
+        row1 = QHBoxLayout()
+        self.lbl_title = QLabel("Embedded Tool")
+        self.lbl_title.setStyleSheet("font-size: 14px; font-weight: bold; color: #ffffff;")
+        row1.addWidget(self.lbl_title)
+
+        btn_select_proj = QPushButton("📂 Open Project")
+        btn_select_proj.clicked.connect(self.select_project_folder)
+        row1.addWidget(btn_select_proj)
+
+        self.btn_save = QPushButton("💾 Save")
+        self.btn_save.clicked.connect(self.save_current_file)
+        row1.addWidget(self.btn_save)
+
+        row1.addSpacing(15)
+        row1.addWidget(QLabel("Backend:"))
+        self.cb_backend = QComboBox()
+        self.cb_backend.addItems(["PyOCD", "OpenOCD"])
+        self.cb_backend.currentTextChanged.connect(self.on_backend_changed)
+        row1.addWidget(self.cb_backend)
+
+        self.btn_target = QPushButton("Target: Auto")
+        self.btn_target.clicked.connect(self.select_target)
+        row1.addWidget(self.btn_target)
+
+        row1.addStretch()
+
+        self.cb_build_type = QComboBox()
+        self.cb_build_type.addItems(["Debug", "Release", "MinSizeRel"])
+        row1.addWidget(self.cb_build_type)
+
+        self.cb_flash_mode = QComboBox()
+        self.cb_flash_mode.addItems(["Run", "Program", "Erase"])
+        self.cb_flash_mode.currentTextChanged.connect(self.save_project_settings)
+        row1.addWidget(self.cb_flash_mode)
+
+        self.btn_build = QPushButton("🔨 Build")
+        self.btn_build.setObjectName("btn_reset") # 借用样式颜色
+        self.btn_build.clicked.connect(self.start_build)
+        row1.addWidget(self.btn_build)
+
+        self.btn_flash = QPushButton("⚡ Flash")
+        self.btn_flash.setObjectName("btn_flash")
+        self.btn_flash.clicked.connect(self.start_flash)
+        row1.addWidget(self.btn_flash)
+
+        self.btn_monitor = QPushButton("▶ Start Monitor")
+        self.btn_monitor.setObjectName("btn_monitor")
+        self.btn_monitor.clicked.connect(self.toggle_monitor)
+        row1.addWidget(self.btn_monitor)
+
+        self.btn_halt = QPushButton("⏸ Halt")
+        self.btn_halt.setObjectName("btn_halt")
+        self.btn_halt.clicked.connect(self.toggle_halt)
+        row1.addWidget(self.btn_halt)
+
+        self.btn_reset = QPushButton("🔄 Reset")
+        self.btn_reset.setObjectName("btn_reset")
+        self.btn_reset.clicked.connect(self.on_reset_click)
+        row1.addWidget(self.btn_reset)
+
+        self.btn_scope = QPushButton("📈 Scope")
+        self.btn_scope.clicked.connect(self.open_scope)
+        row1.addWidget(self.btn_scope)
+
+        self.btn_theme = QPushButton("☀ Light Mode")
+        self.btn_theme.clicked.connect(self.toggle_theme)
+        row1.addWidget(self.btn_theme)
+
+        toolbar_layout.addLayout(row1)
+
+        # -- Toolbar Row 2: 调试与环境高级选项 --
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("CMake Options:"))
+        self.le_cmake_opts = QLineEdit()
+        self.le_cmake_opts.setPlaceholderText("e.g. -DROBOT_ID=1")
+        self.le_cmake_opts.textChanged.connect(self.save_project_settings)
+        row2.addWidget(self.le_cmake_opts, stretch=3)
+
+        row2.addSpacing(15)
+        self.lbl_cfg = QLabel("OpenOCD Config:")
+        row2.addWidget(self.lbl_cfg)
+        self.cb_cfg_file = QComboBox()
+        self.cb_cfg_file.setMinimumWidth(200)
+        self.cb_cfg_file.currentIndexChanged.connect(self.save_project_settings)
+        row2.addWidget(self.cb_cfg_file, stretch=2)
+
+        self.btn_browse_cfg = QPushButton("Browse...")
+        self.btn_browse_cfg.clicked.connect(self.browse_cfg)
+        row2.addWidget(self.btn_browse_cfg)
+
+        toolbar_layout.addLayout(row2)
+        main_layout.addWidget(toolbar_frame, stretch=0)
+
+        # ================= 2. 主分割视窗 (左右结构) =================
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        main_layout.addWidget(self.main_splitter, stretch=1)
+
+        # -- Left Column Tabs (File Tree & Symbol List) --
+        self.left_tabs = QTabWidget()
+        
+        # Tab 1: File System Tree
+        self.file_model = QFileSystemModel()
+        self.file_model.setRootPath("")
+        self.tree_files = QTreeView()
+        self.tree_files.setModel(self.file_model)
+        self.tree_files.setHeaderHidden(True)
+        for i in range(1, 4): self.tree_files.hideColumn(i) # 仅显示文件名
+        self.tree_files.doubleClicked.connect(self.on_file_double_clicked)
+        self.left_tabs.addTab(self.tree_files, "Project")
+
+        # Tab 2: Symbols List
+        self.symbol_widget = QWidget()
+        sym_layout = QVBoxLayout(self.symbol_widget)
+        sym_layout.setContentsMargins(5, 5, 5, 5)
+        self.search_symbols = QLineEdit()
+        self.search_symbols.setPlaceholderText("Filter symbols...")
+        self.search_symbols.textChanged.connect(self.filter_symbols)
+        sym_layout.addWidget(self.search_symbols)
+
+        self.tbl_syms = AutoTableWidget(0, 3, [0.45, 0.30, 0.25])
+        self.tbl_syms.setHorizontalHeaderLabels(["Name", "Type", "Addr"])
+        self.tbl_syms.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl_syms.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl_syms.doubleClicked.connect(self.add_watch_from_table)
+        # 右键菜单用于设置断点
+        self.tbl_syms.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tbl_syms.customContextMenuRequested.connect(self.on_symbol_context_menu)
+        sym_layout.addWidget(self.tbl_syms)
+        self.left_tabs.addTab(self.symbol_widget, "Symbols")
+
+        self.main_splitter.addWidget(self.left_tabs)
+
+        # ================= 3. 居中与右侧面板分割 (编辑器/调试面板与监视器) =================
+        self.right_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_splitter.addWidget(self.right_splitter)
+
+        # -- Middle Panel (Editor & Debug Panel) --
+        self.middle_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.right_splitter.addWidget(self.middle_splitter)
+
+        # TabWidget 1: Editor Tabs
+        self.tab_widget = QTabWidget()
+        self.tab_widget.setTabsClosable(True)
+        self.tab_widget.tabCloseRequested.connect(self.close_tab)
+        self.middle_splitter.addWidget(self.tab_widget)
+
+        # TabWidget 2: Debugger Console & Call Stack
+        self.debug_tabs = QTabWidget()
+        self.middle_splitter.addWidget(self.debug_tabs)
+
+        # Console Tab
+        self.txt_log = QPlainTextEdit()
+        self.txt_log.setReadOnly(True)
+        self.txt_log.setFont(QFont("Consolas", 10))
+        self.debug_tabs.addTab(self.txt_log, "Build & Flash Console")
+
+        # Breakpoints Tab
+        bp_widget = QWidget()
+        bp_layout = QVBoxLayout(bp_widget)
+        bp_layout.setContentsMargins(5, 5, 5, 5)
+        
+        bp_add_layout = QHBoxLayout()
+        self.le_bp_addr = QLineEdit()
+        self.le_bp_addr.setPlaceholderText("Enter Breakpoint Address (e.g. 0x08001000) or Function Name...")
+        btn_add_bp = QPushButton("Add Breakpoint")
+        btn_add_bp.clicked.connect(self.add_breakpoint_manually)
+        bp_add_layout.addWidget(self.le_bp_addr)
+        bp_add_layout.addWidget(btn_add_bp)
+        bp_layout.addLayout(bp_add_layout)
+        
+        self.tbl_breakpoints = AutoTableWidget(0, 3, [0.25, 0.55, 0.20])
+        self.tbl_breakpoints.setHorizontalHeaderLabels(["Address", "Symbol / Context", "Action"])
+        self.tbl_breakpoints.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        bp_layout.addWidget(self.tbl_breakpoints)
+        self.debug_tabs.addTab(bp_widget, "Breakpoints")
+
+        # Call Stack & Registers Tab
+        stack_widget = QWidget()
+        stack_layout = QHBoxLayout(stack_widget)
+        stack_layout.setContentsMargins(5, 5, 5, 5)
+        
+        stack_left = QWidget()
+        stack_left_layout = QVBoxLayout(stack_left)
+        stack_left_layout.setContentsMargins(0, 0, 0, 0)
+        
+        stack_btn_layout = QHBoxLayout()
+        btn_refresh_stack = QPushButton("🔄 Refresh Call Stack")
+        btn_refresh_stack.clicked.connect(self.request_regs_and_stack)
+        stack_btn_layout.addWidget(btn_refresh_stack)
+        stack_btn_layout.addStretch()
+        stack_left_layout.addLayout(stack_btn_layout)
+
+        self.tbl_stack = AutoTableWidget(0, 5, [0.10, 0.30, 0.35, 0.10, 0.15])
+        self.tbl_stack.setHorizontalHeaderLabels(["Frame", "Function", "Source File", "Line", "PC"])
+        self.tbl_stack.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl_stack.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl_stack.doubleClicked.connect(self.on_stack_frame_double_clicked)
+        stack_left_layout.addWidget(self.tbl_stack)
+        stack_layout.addWidget(stack_left, stretch=3)
+
+        # Core Registers Sidebar
+        reg_widget = QWidget()
+        reg_layout = QVBoxLayout(reg_widget)
+        reg_layout.setContentsMargins(0, 0, 0, 0)
+        reg_layout.addWidget(QLabel("Core Registers (Halted):"))
+        self.tbl_regs = AutoTableWidget(0, 3, [0.35, 0.35, 0.30])
+        self.tbl_regs.setHorizontalHeaderLabels(["Register", "Hex", "Decimal"])
+        self.tbl_regs.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl_regs.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        reg_layout.addWidget(self.tbl_regs)
+        stack_layout.addWidget(reg_widget, stretch=1)
+
+        self.debug_tabs.addTab(stack_widget, "Call Stack & Registers")
+
+        # -- Right Panel (Watch Tree) --
+        self.tree_watch = WatchTreeWidget()
+        self.tree_watch.setAlternatingRowColors(True)
+        self.tree_watch.sig_targets_changed.connect(self.sync_engine_targets)
+        self.tree_watch.sig_memory_write_req.connect(self.on_memory_write)
+        self.tree_watch.sig_add_to_scope.connect(self.add_to_scope_from_tree)
+        self.right_splitter.addWidget(self.tree_watch)
+
+        # 设置分割窗口尺寸比例
+        self.main_splitter.setSizes([250, 1150])
+        self.right_splitter.setSizes([850, 300])
+        self.middle_splitter.setSizes([500, 300])
+
+        self.statusBar().showMessage("Ready")
+
+    # ----------------- 路径与环境自动探测 -----------------
+    def auto_detect_openocd(self):
+        for root, dirs, files in os.walk(TOOLS_DIR):
+            for file in files:
+                if file.lower() == "openocd.exe":
+                    return os.path.join(root, file)
+        return ""
+
+    def scan_cfg_files(self):
+        self.cb_cfg_file.blockSignals(True)
+        self.cb_cfg_file.clear()
+
+        # 扫描用户配置目录
+        global_cfgs = glob.glob(os.path.join(self.global_cfg_dir, "*.cfg"))
+        for cfg in global_cfgs:
+            self.cb_cfg_file.addItem(f"[Global] {os.path.basename(cfg)}", os.path.normpath(cfg))
+
+        # 扫描当前打开的项目目录
+        if self.project_dir:
+            project_cfgs = glob.glob(os.path.join(self.project_dir, "**", "*.cfg"), recursive=True)
+            for cfg in project_cfgs:
+                self.cb_cfg_file.addItem(
+                    f"[Project] {os.path.relpath(cfg, self.project_dir)}",
+                    os.path.normpath(cfg)
+                )
+
+        # 恢复已保存的参数配置
+        if self.project_dir:
+            cfg_save_path = os.path.join(self.project_dir, ".arm_builder.json")
+            if os.path.exists(cfg_save_path):
+                try:
+                    with open(cfg_save_path, 'r') as f:
+                        data = json.load(f)
+                        saved_path = data.get("cfg_path")
+                        if saved_path:
+                            index = self.cb_cfg_file.findData(saved_path)
+                            if index != -1:
+                                self.cb_cfg_file.setCurrentIndex(index)
+                            else:
+                                if os.path.exists(saved_path):
+                                    self.cb_cfg_file.addItem(f"[External] {os.path.basename(saved_path)}", saved_path)
+                                    self.cb_cfg_file.setCurrentIndex(self.cb_cfg_file.count() - 1)
+                        self.cb_flash_mode.setCurrentText(data.get("flash_mode", "Run"))
+                        self.le_cmake_opts.setText(data.get("cmake_options", ""))
+                        backend_name = data.get("backend_type", "PyOCD")
+                        self.cb_backend.setCurrentText(backend_name)
+                except:
+                    pass
+        self.cb_cfg_file.blockSignals(False)
+
+    def browse_cfg(self):
+        f, _ = QFileDialog.getOpenFileName(
+            self, "Select OpenOCD Config", self.global_cfg_dir, "Config Files (*.cfg);;All Files (*)"
+        )
+        if f:
+            f = os.path.normpath(f)
+            index = self.cb_cfg_file.findData(f)
+            if index != -1:
+                self.cb_cfg_file.setCurrentIndex(index)
+            else:
+                self.cb_cfg_file.addItem(f"[External] {os.path.basename(f)}", f)
+                self.cb_cfg_file.setCurrentIndex(self.cb_cfg_file.count() - 1)
+            self.save_project_settings()
+
+    def save_project_settings(self, *args):
+        if not self.project_dir: return
+        data = {
+            "cfg_path": self.cb_cfg_file.currentData(),
+            "flash_mode": self.cb_flash_mode.currentText(),
+            "cmake_options": self.le_cmake_opts.text(),
+            "backend_type": self.cb_backend.currentText()
+        }
+        try:
+            with open(os.path.join(self.project_dir, ".arm_builder.json"), 'w') as f:
+                json.dump(data, f)
+        except:
+            pass
+
+    def get_latest_elf(self):
+        build_dir = os.path.join(self.project_dir, "build")
+        if not os.path.exists(build_dir): return None
+        elfs = []
+        for ext in ["*.elf", "*.hex", "*.bin"]:
+            elfs.extend(glob.glob(os.path.join(build_dir, ext)))
+        return max(elfs, key=os.path.getmtime) if elfs else None
+
+    def get_backend_config(self):
+        return {
+            "backend": self.cb_backend.currentText().lower(),
+            "target_type": self.target_type,
+            "cfg_file": self.cb_cfg_file.currentData(),
+            "openocd_path": self.openocd_path
+        }
+
+    # ----------------- 界面控制与逻辑切换 -----------------
+    def on_backend_changed(self, text):
+        is_openocd = (text == "OpenOCD")
+        self.lbl_cfg.setVisible(is_openocd)
+        self.cb_cfg_file.setVisible(is_openocd)
+        self.btn_browse_cfg.setVisible(is_openocd)
+        self.save_project_settings()
+
+    def select_project_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Open CMake Project")
+        if folder:
+            self.project_dir = folder
+
+            user_cfg_dir = os.path.join(self.project_dir, "user_configs")
+            if not os.path.exists(user_cfg_dir):
+                try: os.makedirs(user_cfg_dir)
+                except: pass
+
+            self.lbl_title.setText(f" {os.path.basename(folder)} ")
+            self.file_model.setRootPath(self.project_dir)
+            self.tree_files.setRootIndex(self.file_model.index(self.project_dir))
+            
+            self.scan_cfg_files()
+
+            # 如果检测到 build 下有编译好的 elf，自动加载图纸
+            elf_file = self.get_latest_elf()
+            if elf_file:
+                self.load_elf_symbols(elf_file)
+
+    def on_file_double_clicked(self, index):
+        path = self.file_model.filePath(index)
+        if os.path.isfile(path):
+            self.open_file_in_tab(path)
+
+    def open_file_in_tab(self, path):
+        # 如果已经打开了，直接切换过去
+        for i in range(self.tab_widget.count()):
+            editor = self.tab_widget.widget(i)
+            if self.tab_files.get(editor) == path:
+                self.tab_widget.setCurrentIndex(i)
+                return
+
+        # 检查是否为二进制文件
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                content = f.read()
+        except UnicodeDecodeError:
+            try:
+                with open(path, 'r', encoding='gbk', errors='ignore') as f:
+                    content = f.read()
+            except Exception:
+                self.append_log(f"<span style='color:#e06c75'>Cannot read binary file: {path}</span><br>")
+                return
+
+        editor = QPlainTextEdit()
+        editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        editor.setPlainText(content)
+        editor.setFont(QFont("Consolas", 11))
+
+        ext = os.path.splitext(path)[1].lower()
+        if ext in ['.c', '.h', '.cpp', '.hpp']:
+            editor.highlighter = CCppHighlighter(editor.document())
+
+        editor.textChanged.connect(lambda: self.on_editor_changed(editor))
+
+        file_name = os.path.basename(path)
+        self.tab_files[editor] = path
+        index = self.tab_widget.addTab(editor, file_name)
+        self.tab_widget.setCurrentIndex(index)
+
+    def on_editor_changed(self, editor):
+        index = self.tab_widget.indexOf(editor)
+        if index != -1:
+            title = self.tab_widget.tabText(index)
+            if not title.startswith("*"):
+                self.tab_widget.setTabText(index, "*" + title)
+
+    def close_tab(self, index):
+        editor = self.tab_widget.widget(index)
+        title = self.tab_widget.tabText(index)
+        if title.startswith("*"):
+            reply = QMessageBox.question(
+                self, 'Save Changes?', f'Save changes to {title[1:]} before closing?',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self.save_editor(editor)
+            elif reply == QMessageBox.StandardButton.Cancel:
+                return
+
+        if editor in self.tab_files:
+            del self.tab_files[editor]
+        self.tab_widget.removeTab(index)
+        editor.deleteLater()
+
+    def save_current_file(self):
+        editor = self.tab_widget.currentWidget()
+        if editor:
+            self.save_editor(editor)
+
+    def save_editor(self, editor):
+        path = self.tab_files.get(editor)
+        if not path: return
+        try:
+            content = editor.toPlainText()
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(content)
+
+            index = self.tab_widget.indexOf(editor)
+            if index != -1:
+                title = self.tab_widget.tabText(index)
+                if title.startswith("*"):
+                    self.tab_widget.setTabText(index, title[1:])
+            self.append_log(f"<span style='color:#98c379'>[Saved] {os.path.basename(path)}</span><br>")
+        except Exception as e:
+            QMessageBox.critical(self, "Save Failed", str(e))
+
+    def save_all_modified_tabs(self):
+        for i in range(self.tab_widget.count()):
+            if self.tab_widget.tabText(i).startswith("*"):
+                self.save_editor(self.tab_widget.widget(i))
+
+    def append_log(self, html_text):
+        self.txt_log.appendHtml(html_text)
+
+    # ----------------- 编译与烧录流程 -----------------
+    def start_build(self):
+        if not self.project_dir: return
+
+        self.save_all_modified_tabs()
+
+        if not os.path.exists(os.path.join(self.project_dir, "CMakeLists.txt")):
+            self.append_log("<span style='color: #e06c75;'>[Error] CMakeLists.txt not found!</span><br>")
+            self.flash_pending = False
+            return
+
+        self.btn_build.setEnabled(False)
+        self.btn_flash.setEnabled(False)
+        self.txt_log.clear()
+        self.debug_tabs.setCurrentIndex(0) # 切换到 Console 日志页
+
+        self.build_worker = BuildWorker(
+            self.project_dir, self.cb_build_type.currentText(), self.le_cmake_opts.text(), False
+        )
+        self.build_worker.log_signal.connect(self.append_log)
+        self.build_worker.finished_signal.connect(self.on_build_finished)
+        self.build_worker.start()
+
+    def on_build_finished(self, success):
+        self.build_worker = None
+        if not self.flash_pending:
+            self.btn_build.setEnabled(True)
+            self.btn_flash.setEnabled(True)
+
+        if success:
+            self.append_log("<br><span style='color: #98c379; font-weight: bold;'>✓ Build completed successfully.</span><br>")
+            # 自动加载 ELF 符号表
+            elf_file = self.get_latest_elf()
+            if elf_file:
+                self.load_elf_symbols(elf_file)
+                
+            if self.flash_pending:
+                self.flash_pending = False
+                self.execute_flash()
+        else:
+            self.append_log("<br><span style='color: #e06c75; font-weight: bold;'>✗ Build failed.</span><br>")
+            self.flash_pending = False
+            self.btn_build.setEnabled(True)
+            self.btn_flash.setEnabled(True)
+
+    def start_flash(self):
+        if not self.project_dir: return
+        
+        # 如果 monitor 正在运行，必须先暂停释放 USB 控制权，否则 OpenOCD/PyOCD 会打架锁死
+        if self.engine and self.engine.isRunning():
+            reply = QMessageBox.question(
+                self, "Stop Monitor?", "Monitor is running. Stop it to proceed flashing?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self.toggle_monitor()
+            else:
+                return
+
+        # 检查 OpenOCD 烧录配置
+        if self.cb_backend.currentText() == "OpenOCD" and not self.openocd_path:
+            self.append_log("<span style='color: #e06c75;'>[Error] openocd.exe not found in tools/</span><br>")
+            return
+
+        self.flash_pending = True
+        self.append_log("<br><span style='color: #61afef; font-weight: bold;'>[Sys] Flash requested. Auto-building project first...</span><br>")
+        self.start_build()
+
+    def execute_flash(self):
+        mode = self.cb_flash_mode.currentText()
+        real_elf = ""
+
+        if "Erase" not in mode:
+            real_elf = self.get_latest_elf()
+            if not real_elf:
+                self.append_log("<span style='color: #e06c75;'>[Error] No compiled .elf/.hex found in build/.</span><br>")
+                self.btn_build.setEnabled(True)
+                self.btn_flash.setEnabled(True)
+                return
+
+        self.btn_build.setEnabled(False)
+        self.btn_flash.setEnabled(False)
+
+        config = self.get_backend_config()
+        self.flash_worker = FlashWorker(config, real_elf, mode)
+        self.flash_worker.log_signal.connect(self.append_log)
+        self.flash_worker.finished_signal.connect(self.on_flash_finished)
+        self.flash_worker.start()
+
+    def on_flash_finished(self, success):
+        self.flash_worker = None
+        self.btn_build.setEnabled(True)
+        self.btn_flash.setEnabled(True)
+        if success:
+            self.append_log("<br><span style='color: #98c379; font-weight: bold;'>✓ Flash completed successfully.</span><br>")
+        else:
+            self.append_log("<br><span style='color: #e06c75; font-weight: bold;'>✗ Flash failed.</span><br>")
+
+    # ----------------- ELF 解析 -----------------
+    def load_elf_symbols(self, elf_path):
+        try:
+            self.current_firmware_path = elf_path
+            self.lbl_title.setText(f" Embedded Tool - {os.path.basename(elf_path)}")
+            
+            # 使用高性能 ElfParser 解析 DWARF 行号索引和符号表
+            self.elf_parser = ElfParser(elf_path)
+            self.all_symbols = self.elf_parser.parse()
+            self.filter_symbols("")
+            
+            self.statusBar().showMessage(
+                f"Loaded {len(self.all_symbols)} symbols, {len(self.elf_parser.functions)} functions from {os.path.basename(elf_path)}"
+            )
+            self.tree_watch.load_global_types(self.elf_parser.structs_layout)
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Failed to parse ELF symbols:\n{e}")
+            self.current_firmware_path = None
+
+    def filter_symbols(self, txt):
+        if not hasattr(self, 'all_symbols'): return
+        txt = txt.lower()
+        res = [s for s in self.all_symbols if txt in s.name.lower()][:500]
+        self.tbl_syms.setRowCount(0)
+        self.tbl_syms.setRowCount(len(res))
+        for r, s in enumerate(res):
+            i = QTableWidgetItem(s.name)
+            i.setData(Qt.ItemDataRole.UserRole, s)
+            self.tbl_syms.setItem(r, 0, i)
+            self.tbl_syms.setItem(r, 1, QTableWidgetItem(s.type_name))
+            self.tbl_syms.setItem(r, 2, QTableWidgetItem(f"0x{s.addr:X}"))
+
+    def add_watch_from_table(self, idx):
+        sym = self.tbl_syms.item(idx.row(), 0).data(Qt.ItemDataRole.UserRole)
+        self.tree_watch.add_symbol(sym)
+        self.sync_engine_targets()
+
+    # ----------------- 调试控制命令 -----------------
+    def select_target(self):
+        text, ok = QInputDialog.getText(
+            self, "Target Chip Selection",
+            "Enter Chip Type (e.g. stm32g431):\nLeave empty for OpenOCD default/PyOCD auto-detection.",
+            text=self.target_type
+        )
+        if ok:
+            self.target_type = text.strip()
+            display = self.target_type if self.target_type else "Auto"
+            self.btn_target.setText(f"Target: {display}")
+            QSettings("MyDebugger", "Config").setValue("target_type", self.target_type)
+            self.save_project_settings()
+
+    def toggle_monitor(self):
+        self.btn_monitor.setEnabled(False)
+        QTimer.singleShot(100, lambda: self.btn_monitor.setEnabled(True) if hasattr(self, 'btn_monitor') else None)
+
+        if self.engine and self.engine.isRunning():
+            self.engine.stop_engine()
+
+            if self.scope_process and self.scope_process.is_alive():
+                self.scope_process.terminate()
+                self.scope_process = None
+                self.scope_symbols.clear()
+
+            try: self.engine.sig_data.disconnect()
+            except: pass
+            try: self.engine.sig_status.disconnect()
+            except: pass
+            try: self.engine.sig_error.disconnect()
+            except: pass
+            try: self.engine.sig_regs_and_stack.disconnect()
+            except: pass
+
+            self._zombie_engines.append(self.engine)
+            zombie_ref = self.engine
+            zombie_ref.finished.connect(lambda: self._cleanup_zombie(zombie_ref))
+            self.engine = None
+
+            self.btn_monitor.setText("▶ Start Monitor")
+            self.btn_monitor.setObjectName("btn_monitor")
+            self.apply_theme()
+            self.tree_watch.update_status("Stopped")
+            
+            # 清空寄存器表和栈
+            self.tbl_regs.setRowCount(0)
+            self.tbl_stack.setRowCount(0)
+        else:
+            config = self.get_backend_config()
+            
+            # 检测 OpenOCD 的配置文件是否已选
+            if config["backend"] == "openocd" and (not config["cfg_file"] or not os.path.exists(config["cfg_file"])):
+                QMessageBox.warning(self, "Warning", "Please select a valid OpenOCD .cfg file first!")
+                return
+
+            self.engine = MonitorEngine(self.scope_data_queue, config)
+            self.engine.sig_status.connect(self.statusBar().showMessage)
+            self.engine.sig_data.connect(self.tree_watch.update_data)
+            self.engine.sig_error.connect(self.on_monitor_error)
+            self.engine.sig_regs_and_stack.connect(self.on_regs_and_stack_received)
+
+            self.engine.start()
+            self.sync_engine_targets()
+
+            # 同步 breakpoints
+            for row in range(self.tbl_breakpoints.rowCount()):
+                addr = self.tbl_breakpoints.item(row, 0).data(Qt.ItemDataRole.UserRole)
+                if addr: self.engine.set_breakpoint(addr)
+
+            self.btn_monitor.setText("⏹ Stop Monitor")
+            self.btn_monitor.setObjectName("btn_monitor_active")
+            self.apply_theme()
+
+    def _cleanup_zombie(self, ref):
+        if ref in self._zombie_engines: self._zombie_engines.remove(ref)
+        ref.deleteLater()
+
+    def on_monitor_error(self, error_msg):
+        if self.engine and self.engine.isRunning(): self.toggle_monitor()
+        QMessageBox.critical(self, "Connection Error", error_msg)
+
+    def toggle_halt(self):
+        if self.engine and self.engine.isRunning():
+            self.engine.toggle_halt()
+            # 延迟一下读取寄存器，确保 Halt 响应已处理
+            QTimer.singleShot(200, self.request_regs_and_stack)
+        else:
+            QMessageBox.warning(self, "Warning", "Monitor must be running to control CPU state!")
+
+    def on_reset_click(self):
+        if self.engine and self.engine.isRunning():
+            self.engine.trigger_reset()
+            self.statusBar().showMessage("Sent Reset Command")
+            # 延时更新寄存器
+            QTimer.singleShot(200, self.request_regs_and_stack)
+        else:
+            QMessageBox.warning(self, "Warning", "Monitor must be running to reset target CPU!")
+
+    def sync_engine_targets(self):
+        if self.engine and self.engine.isRunning():
+            self.engine.update_targets(self.tree_watch.get_watch_symbols())
+
+    # ----------------- 示波器桥接 -----------------
+    def open_scope(self):
+        if not self.engine:
+            QMessageBox.warning(self, "Warning", "Please start Monitor first!")
+            return
+
+        if self.scope_process and self.scope_process.is_alive():
+            return
+
+        from ui.scope_window import run_scope_app
+        self.scope_process = multiprocessing.Process(
+            target=run_scope_app,
+            args=(self.scope_data_queue, self.scope_cmd_queue, self.is_dark_mode)
+        )
+        self.scope_process.start()
+        self._push_scope_symbols()
+
+    def poll_scope_cmds(self):
+        while not self.scope_cmd_queue.empty():
+            try:
+                cmd, payload = self.scope_cmd_queue.get_nowait()
+                if cmd == 'SET_FREQ':
+                    self.current_scope_freq = payload
+                    if self.engine:
+                        self.engine.set_scope_freq(payload)
+                elif cmd == 'CLOSED':
+                    self.on_scope_closed()
+            except:
+                break
+
+    def on_scope_closed(self):
+        self.scope_symbols.clear()
+        if self.engine:
+            self.engine.update_scope_targets([])
+        if self.scope_process:
+            self.scope_process.join(0.5)
+            self.scope_process = None
+
+    def add_to_scope_from_tree(self, payload):
+        abs_addr, node_info = payload
+        sym = SymbolInfo(name=node_info.name, addr=abs_addr, size=node_info.size, type_name=node_info.type_name)
+
+        test_list = [(s.addr, s.size) for s in self.scope_symbols] + [(sym.addr, sym.size)]
+
+        if not check_bandwidth_feasibility(test_list, self.current_scope_freq):
+            QMessageBox.warning(
+                self, "Bandwidth Limit Exceeded",
+                "Adding this variable exceeds the 6Mbps USB physical bandwidth limit at the current frequency.\n\n"
+                "Tip: Try reducing the sampling rate or removing other variables."
+            )
+            return
+
+        if not self.scope_process or not self.scope_process.is_alive():
+            self.open_scope()
+
+        if any(s.addr == sym.addr for s in self.scope_symbols):
+            return
+
+        self.scope_symbols.append(sym)
+        self._push_scope_symbols()
+
+        if self.engine and self.engine.isRunning():
+            self.engine.update_scope_targets(self.scope_symbols)
+
+        self.statusBar().showMessage(f"Added '{sym.name}' to Scope", 3000)
+
+    def _push_scope_symbols(self):
+        sym_dict = {s.addr: {'name': s.name, 'size': s.size} for s in self.scope_symbols}
+        self.scope_data_queue.put(('SYMBOLS', sym_dict))
+
+    def on_memory_write(self, addr, data):
+        if self.engine and self.engine.isRunning():
+            self.engine.enqueue_write(addr, data)
+        else:
+            QMessageBox.warning(self, "Warning", "Monitor must be running to modify memory!")
+
+    # ==========================================
+    # 核心新特性：断点操作与管理
+    # ==========================================
+    def on_symbol_context_menu(self, pos):
+        item = self.tbl_syms.currentItem()
+        if not item: return
+        
+        row = self.tbl_syms.row(item)
+        sym = self.tbl_syms.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if not sym: return
+        
+        m = QMenu()
+        m.addAction("Add to Watch Tree", lambda: self.tree_watch.add_symbol(sym))
+        m.addAction("Set Breakpoint here", lambda: self.add_breakpoint(sym.addr, sym.name))
+        m.exec(self.tbl_syms.viewport().mapToGlobal(pos))
+
+    def add_breakpoint_manually(self):
+        txt = self.le_bp_addr.text().strip()
+        if not txt: return
+        
+        addr = None
+        ctx = txt
+        
+        # 优先尝试从输入解析十六进制地址
+        if txt.lower().startswith("0x"):
+            try:
+                addr = int(txt, 16)
+            except:
+                pass
+        else:
+            try:
+                addr = int(txt, 10)
+            except:
+                pass
+                
+        # 其次在 ELF 符号里做文本检索 (查找函数名)
+        if addr is None and self.elf_parser:
+            # 在符号/函数列表中查找完全匹配的函数
+            found = False
+            for f in self.elf_parser.functions:
+                if f['name'] == txt:
+                    addr = f['start']
+                    ctx = f['name']
+                    found = True
+                    break
+            if not found:
+                for s in self.all_symbols:
+                    if s.name == txt:
+                        addr = s.addr
+                        ctx = s.name
+                        found = True
+                        break
+
+        if addr is None:
+            QMessageBox.warning(self, "Breakpoint Error", f"Cannot resolve address or function '{txt}'")
+            return
+            
+        self.add_breakpoint(addr, ctx)
+        self.le_bp_addr.clear()
+
+    def add_breakpoint(self, addr, context_name=""):
+        # 检查是否重复
+        for row in range(self.tbl_breakpoints.rowCount()):
+            existing_addr = self.tbl_breakpoints.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            if existing_addr == addr:
+                return
+
+        row = self.tbl_breakpoints.rowCount()
+        self.tbl_breakpoints.insertRow(row)
+        
+        addr_item = QTableWidgetItem(f"0x{addr:08X}")
+        addr_item.setData(Qt.ItemDataRole.UserRole, addr)
+        self.tbl_breakpoints.setItem(row, 0, addr_item)
+        self.tbl_breakpoints.setItem(row, 1, QTableWidgetItem(context_name or "Manual"))
+        
+        btn_del = QPushButton("Delete")
+        btn_del.setStyleSheet("background-color: #dc2626; color: white; padding: 2px 6px;")
+        btn_del.clicked.connect(lambda: self.remove_breakpoint_row(addr))
+        self.tbl_breakpoints.setCellWidget(row, 2, btn_del)
+
+        if self.engine and self.engine.isRunning():
+            self.engine.set_breakpoint(addr)
+            self.statusBar().showMessage(f"Breakpoint set at 0x{addr:08X}")
+
+    def remove_breakpoint_row(self, addr):
+        for row in range(self.tbl_breakpoints.rowCount()):
+            row_addr = self.tbl_breakpoints.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            if row_addr == addr:
+                self.tbl_breakpoints.removeRow(row)
+                break
+                
+        if self.engine and self.engine.isRunning():
+            self.engine.remove_breakpoint(addr)
+            self.statusBar().showMessage(f"Breakpoint cleared at 0x{addr:08X}")
+
+    # ==========================================
+    # 核心新特性：回溯机制 (Stack Backtrace)
+    # ==========================================
+    def request_regs_and_stack(self):
+        if self.engine and self.engine.isRunning():
+            self.engine.read_regs_and_stack()
+        else:
+            self.tbl_stack.setRowCount(0)
+            self.tbl_regs.setRowCount(0)
+
+    def on_regs_and_stack_received(self, regs, stack_bytes):
+        self.tbl_regs.setRowCount(0)
+        self.tbl_stack.setRowCount(0)
+        
+        if not regs:
+            # CPU is running, we cannot trace
+            self.tbl_regs.setRowCount(1)
+            self.tbl_regs.setItem(0, 0, QTableWidgetItem("CPU RUNNING"))
+            self.tbl_regs.setItem(0, 1, QTableWidgetItem("-"))
+            self.tbl_regs.setItem(0, 2, QTableWidgetItem("-"))
+            return
+
+        # 1. 刷新内核寄存器栏目
+        self.tbl_regs.setRowCount(len(regs))
+        for r_idx, name in enumerate(sorted(regs.keys())):
+            val = regs[name]
+            self.tbl_regs.setItem(r_idx, 0, QTableWidgetItem(name.upper()))
+            self.tbl_regs.setItem(r_idx, 1, QTableWidgetItem(f"0x{val:08X}"))
+            self.tbl_regs.setItem(r_idx, 2, QTableWidgetItem(str(val)))
+
+        # 2. 调用核心算法解构 PC 栈关系
+        frames = self.walk_stack(regs, stack_bytes)
+        self.tbl_stack.setRowCount(len(frames))
+        for f_idx, frame in enumerate(frames):
+            self.tbl_stack.setItem(f_idx, 0, QTableWidgetItem(f"#{frame['num']}"))
+            self.tbl_stack.setItem(f_idx, 1, QTableWidgetItem(frame['func']))
+            self.tbl_stack.setItem(f_idx, 2, QTableWidgetItem(os.path.basename(frame['file'])))
+            self.tbl_stack.setItem(f_idx, 3, QTableWidgetItem(str(frame['line']) if frame['line'] else "-"))
+            self.tbl_stack.setItem(f_idx, 4, QTableWidgetItem(f"0x{frame['pc']:08X}"))
+            
+            # 将源路径和行号数据写入整行元组用于双击跳转
+            for col in range(5):
+                item = self.tbl_stack.item(f_idx, col)
+                if item:
+                    item.setData(Qt.ItemDataRole.UserRole, (frame['file'], frame['line']))
+
+        # 自动切换到 Call Stack 选项卡
+        self.debug_tabs.setCurrentIndex(2)
+
+    def walk_stack(self, regs, stack_bytes):
+        frames = []
+        pc = regs.get("pc", 0)
+        sp = regs.get("sp", 0)
+        lr = regs.get("lr", 0)
+        r7 = regs.get("r7", 0)
+
+        # 默认当前停滞的 PC 为 Frame 0
+        frames.append(pc)
+        
+        # 默认当前的 Link Register (即返回地址) 为 Frame 1
+        if lr > 0 and (lr & ~1) != (pc & ~1):
+            frames.append(lr)
+
+        # 1. 尝试以 R7 Frame Pointer 进行链表迭代回溯 (前提是 RAM 指针有效)
+        fp_walk_success = False
+        if len(stack_bytes) >= 8 and sp > 0:
+            curr_fp = r7
+            for _ in range(15):
+                # 计算在 512 字节栈缓冲的偏移
+                offset = curr_fp - sp
+                if 0 <= offset <= len(stack_bytes) - 8:
+                    next_fp = int.from_bytes(stack_bytes[offset:offset+4], 'little')
+                    next_pc = int.from_bytes(stack_bytes[offset+4:offset+8], 'little')
+                    
+                    # 验证栈指针增长的单调性以防死循环或打穿 RAM 边界
+                    if next_fp > curr_fp and next_fp > 0x10000000 and next_pc > 0x08000000:
+                        frames.append(next_pc)
+                        curr_fp = next_fp
+                        fp_walk_success = True
+                    else:
+                        break
+                else:
+                    break
+
+        # 2. 如果 R7 回溯失败（由于 GCC `-fomit-frame-pointer` 优化导致 r7 被挪用作通用寄存器），
+        # 启用启发式物理栈扫描 (Stack Scanning Heuristics)
+        if not fp_walk_success and len(stack_bytes) >= 4 and sp > 0:
+            # 扫描 SP 往上 512 字节范围内所有满足 Flash 地址范围且在 ELF 函数段内的字
+            for i in range(0, len(stack_bytes) - 4, 4):
+                val = int.from_bytes(stack_bytes[i:i+4], 'little')
+                val_clean = val & ~1 # 清理 Thumb LSB
+                
+                if self.elf_parser:
+                    func_name = self.elf_parser.get_function_by_pc(val_clean)
+                    if func_name and val_clean not in frames:
+                        # 确保不与已获取的 pc 或 lr 重复
+                        frames.append(val)
+
+        # 3. 关联映射 ELF DWARF 蓝图符号信息
+        resolved = []
+        for idx, f_pc in enumerate(frames):
+            f_pc_clean = f_pc & ~1
+            func_name = "unknown"
+            file_name = "unknown"
+            line_num = 0
+            
+            if self.elf_parser:
+                func_name = self.elf_parser.get_function_by_pc(f_pc_clean) or f"0x{f_pc_clean:08X}"
+                file_name, line_num = self.elf_parser.get_line_by_pc(f_pc_clean)
+                if not file_name:
+                    file_name = "unknown"
+            
+            resolved.append({
+                'num': idx,
+                'pc': f_pc_clean,
+                'func': func_name,
+                'file': file_name,
+                'line': line_num
+            })
+        return resolved
+
+    def on_stack_frame_double_clicked(self, idx):
+        item = self.tbl_stack.item(idx.row(), idx.column())
+        if not item: return
+        
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if not data: return
+        
+        file_path, line_num = data
+        if not file_path or file_path == "unknown": return
+
+        # 尝试拼装项目目录的绝对物理路径
+        abs_path = os.path.normpath(file_path)
+        if not os.path.isabs(abs_path) and self.project_dir:
+            abs_path = os.path.normpath(os.path.join(self.project_dir, file_path))
+
+        if not os.path.exists(abs_path):
+            self.append_log(f"<span style='color: #e06c75;'>[Error] Source file not found: {abs_path}</span><br>")
+            return
+
+        self.open_file_in_tab(abs_path)
+        
+        # 定位并高亮该代码行
+        editor = self.tab_widget.currentWidget()
+        if isinstance(editor, QPlainTextEdit) and line_num > 0:
+            doc = editor.document()
+            block = doc.findBlockByLineNumber(line_num - 1)
+            if block.isValid():
+                cursor = editor.textCursor()
+                cursor.setPosition(block.position())
+                editor.setTextCursor(cursor)
+                editor.centerCursor()
+
+    # ----------------- 配置与主题 -----------------
+    def load_settings(self):
+        s = QSettings("MyDebugger", "Config")
+        t = s.value("target_type")
+        if t:
+            self.target_type = str(t)
+            self.btn_target.setText(f"Target: {self.target_type}")
+        else:
+            self.btn_target.setText("Target: Auto")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        ThemeManager.update_title_bar(self, self.is_dark_mode)
+
+    def toggle_theme(self):
+        self.is_dark_mode = not self.is_dark_mode
+        self.apply_theme()
+
+    def apply_theme(self):
+        ThemeManager.apply_theme(self, self.is_dark_mode)
+        self.tree_watch.viewport().update()
+        if self.scope_process and self.scope_process.is_alive():
+            self.scope_data_queue.put(('THEME', self.is_dark_mode))
+
+    def closeEvent(self, e):
+        if self.engine:
+            self.engine.stop_engine()
+            self.engine.wait(1000)
+        for z_eng in self._zombie_engines: z_eng.wait(1000)
+        
+        if self.flash_worker and self.flash_worker.isRunning():
+            self.flash_worker.terminate()
+            self.flash_worker.wait(1000)
+            
+        if self.build_worker and self.build_worker.isRunning():
+            self.build_worker.terminate()
+            self.build_worker.wait(1000)
+
+        if self.scope_process and self.scope_process.is_alive():
+            self.scope_process.terminate()
+            self.scope_process.join(0.5)
+
+        e.accept()

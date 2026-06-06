@@ -1,0 +1,470 @@
+import time
+import struct
+import multiprocessing
+import traceback
+import sys
+import os
+
+# 确保子进程能正确解析路径并导入 core 模块
+base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if base_dir not in sys.path:
+    sys.path.insert(0, base_dir)
+
+from core.backend import create_backend
+
+CMD_STOP = 'STOP'
+CMD_CONNECT = 'CONNECT'
+CMD_HALT_RESUME = 'HALT_RESUME'
+CMD_WRITE_MEM = 'WRITE_MEM'
+CMD_UPDATE_TARGETS = 'UPDATE_TARGETS'
+CMD_RESET = 'RESET'
+CMD_UPDATE_SCOPE_TARGETS = 'UPDATE_SCOPE_TARGETS'
+CMD_SET_SCOPE_FREQ = 'SET_SCOPE_FREQ'
+
+# 新增命令类型
+CMD_SET_BREAKPOINT = 'SET_BREAKPOINT'
+CMD_REMOVE_BREAKPOINT = 'REMOVE_BREAKPOINT'
+CMD_READ_REGS_AND_STACK = 'READ_REGS_AND_STACK'
+
+
+class MonitorProcess(multiprocessing.Process):
+    def __init__(self, cmd_queue, result_queue, scope_data_queue, backend_config):
+        super().__init__()
+        self.cmd_queue = cmd_queue
+        self.result_queue = result_queue
+        self.scope_data_queue = scope_data_queue
+        self.backend_config = backend_config
+        self.backend = None
+
+        self._targets = []
+        self._scope_targets = []
+        self._scope_blocks = []
+        self._scope_freq = 50.0
+        self._running = True
+        self._breakpoints = set()  # 缓存所有激活的断点地址，在连接时自动重刷
+
+    def run(self):
+        try:
+            self._main_loop()
+        except Exception as e:
+            tb = traceback.format_exc()
+            self.result_queue.put(('ERROR', f"Process Crash: {str(e)}\n{tb}"))
+        finally:
+            self._safe_close_backend()
+
+    def _safe_close_backend(self):
+        if self.backend is not None:
+            try:
+                self.backend.close()
+            except:
+                pass
+            self.backend = None
+
+    def _update_scope_blocks(self):
+        if not self._scope_targets:
+            self._scope_blocks = []
+            return
+
+        sorted_syms = sorted(self._scope_targets, key=lambda s: s.addr)
+        blocks = []
+        curr_block = {
+            'start': sorted_syms[0].addr,
+            'end': sorted_syms[0].addr + max(4, sorted_syms[0].size),
+            'syms': [sorted_syms[0]]
+        }
+
+        for sym in sorted_syms[1:]:
+            s_size = max(4, sym.size)
+            if sym.addr - curr_block['end'] <= 256:
+                curr_block['end'] = max(curr_block['end'], sym.addr + s_size)
+                curr_block['syms'].append(sym)
+            else:
+                blocks.append(curr_block)
+                curr_block = {
+                    'start': sym.addr,
+                    'end': sym.addr + s_size,
+                    'syms': [sym]
+                }
+        blocks.append(curr_block)
+        self._scope_blocks = blocks
+
+    def _main_loop(self):
+        self.backend = create_backend(self.backend_config)
+
+        next_watch_time = 0.0
+        next_scope_time = 0.0
+
+        scope_batch_buffer = []
+        last_flush_time = 0.0
+
+        base_real_time = time.time()
+        base_perf_time = time.perf_counter()
+
+        while self._running:
+            # 1. 优先处理主进程下发的命令
+            while not self.cmd_queue.empty():
+                try:
+                    cmd, payload = self.cmd_queue.get_nowait()
+                    self._handle_command(cmd, payload)
+                    if not self._running:
+                        self._safe_close_backend()
+                        return
+                except:
+                    break
+
+            now = time.perf_counter()
+
+            # 【核心护盾 1】：严格的安全校验，断线检测
+            if self.backend is None or not self.backend.is_connected():
+                if now - next_watch_time > 1.0:
+                    self.result_queue.put(
+                        ('STATUS', "Lost connection. Waiting..."))
+                    self._safe_close_backend()
+                    time.sleep(0.5)
+
+                    self.backend = create_backend(self.backend_config)
+                    if self.backend.probe_check():
+                        try:
+                            if self.backend.connect(mode="attach"):
+                                display_name = self.backend_config.get("backend", "Unknown").upper()
+                                self.result_queue.put(
+                                    ('STATUS', f"Monitoring ({display_name}): Connected"))
+                                # 重建所有设置好的断点
+                                for bp in self._breakpoints:
+                                    self.backend.set_breakpoint(bp)
+                        except Exception:
+                            pass
+                    next_watch_time = time.perf_counter() + 1.0
+                time.sleep(0.1)
+                continue
+
+            scope_interval = 1.0 / max(1.0, self._scope_freq)
+            watch_interval = 0.1
+
+            # --- 示波器高频块读取 ---
+            scope_fatal = False
+            if self._scope_blocks and now >= next_scope_time:
+                data_point = {}
+                for block in self._scope_blocks:
+                    try:
+                        read_size = block['end'] - block['start']
+                        val_bytes = self.backend.read_bytes(block['start'],
+                                                            read_size)
+
+                        if val_bytes and len(val_bytes) >= read_size:
+                            for sym in block['syms']:
+                                offset = sym.addr - block['start']
+                                size = max(4, sym.size)
+                                raw_chunk = val_bytes[offset:offset + size]
+
+                                tn = sym.type_name.lower()
+                                if "float" in tn and size == 4:
+                                    val = struct.unpack('<f', raw_chunk)[0]
+                                elif "double" in tn and size == 8:
+                                    val = struct.unpack('<d', raw_chunk)[0]
+                                else:
+                                    signed = not ("u" in tn or "uint" in tn)
+                                    val = int.from_bytes(raw_chunk, 'little',
+                                                         signed=signed)
+                                data_point[sym.addr] = val
+                    except Exception:
+                        scope_fatal = True
+                        break
+
+                if scope_fatal:
+                    self._safe_close_backend()
+                    continue
+
+                if data_point:
+                    accurate_ts = base_real_time + (
+                                time.perf_counter() - base_perf_time)
+                    scope_batch_buffer.append((accurate_ts, data_point))
+
+                next_scope_time += scope_interval
+                if time.perf_counter() - next_scope_time > 0.05:
+                    next_scope_time = time.perf_counter()
+
+            if scope_batch_buffer and (now - last_flush_time >= 0.033):
+                try:
+                    self.scope_data_queue.put_nowait(
+                        ('DATA', scope_batch_buffer))
+                except:
+                    pass
+                scope_batch_buffer = []
+                last_flush_time = now
+
+            # --- 常规低频监视 ---
+            if now >= next_watch_time:
+                results, stl_results = {}, {}
+                watch_fatal = False
+                try:
+                    is_halted = self.backend.is_halted()
+                    for sym in self._targets:
+                        try:
+                            addr = sym.addr
+                            size = sym.size if sym.size > 0 else 4
+                            data = self.backend.read_bytes(addr, size)
+                            if data is not None:
+                                results[addr] = data
+                                if is_halted: self._extract_stl(sym, 0, addr,
+                                                                data,
+                                                                stl_results)
+                        except Exception:
+                            watch_fatal = True
+                            break
+                except Exception:
+                    watch_fatal = True
+
+                if watch_fatal:
+                    self._safe_close_backend()
+                    continue
+
+                if results:
+                    self.result_queue.put(('DATA', (results, stl_results)))
+                next_watch_time = time.perf_counter() + watch_interval
+
+            if not self._scope_targets:
+                time.sleep(0.01)
+            else:
+                remain = min(next_scope_time,
+                             next_watch_time) - time.perf_counter()
+                if remain > 0.005:
+                    time.sleep(0.001)
+                else:
+                    pass
+
+    def _handle_command(self, cmd, payload):
+        if cmd == CMD_STOP:
+            self._running = False
+        elif cmd == CMD_CONNECT:
+            if self.backend is None:
+                self.backend = create_backend(self.backend_config)
+            try:
+                if self.backend.connect(mode="attach"):
+                    display_name = self.backend_config.get("backend", "Unknown").upper()
+                    self.result_queue.put(('STATUS', f"Connected ({display_name})"))
+                    for bp in self._breakpoints:
+                        self.backend.set_breakpoint(bp)
+                else:
+                    self.result_queue.put(('ERROR', "Connect Failed"))
+            except Exception as e:
+                self.result_queue.put(('ERROR', str(e)))
+        elif cmd == CMD_HALT_RESUME:
+            if self.backend and self.backend.is_connected():
+                try:
+                    if self.backend.is_halted():
+                        self.backend.resume()
+                        self.result_queue.put(('STATUS', "Resumed"))
+                    else:
+                        self.backend.halt()
+                        self.result_queue.put(('STATUS', "Halted"))
+                except Exception as e:
+                    self.result_queue.put(('ERROR', f"Control Error: {e}"))
+        elif cmd == CMD_WRITE_MEM:
+            addr, data = payload
+            if self.backend and self.backend.is_connected():
+                try:
+                    self.backend.write_bytes(addr, data)
+                except Exception as e:
+                    self.result_queue.put(('ERROR', f"Write Error: {e}"))
+        elif cmd == CMD_UPDATE_TARGETS:
+            self._targets = payload
+        elif cmd == CMD_RESET:
+            if self.backend and self.backend.is_connected():
+                try:
+                    self.backend.reset()
+                    self.result_queue.put(('STATUS', "Reset Target"))
+                except:
+                    pass
+        elif cmd == CMD_UPDATE_SCOPE_TARGETS:
+            self._scope_targets = payload
+            self._update_scope_blocks()
+        elif cmd == CMD_SET_SCOPE_FREQ:
+            self._scope_freq = float(payload)
+        
+        # 新增命令处理
+        elif cmd == CMD_SET_BREAKPOINT:
+            addr = payload
+            self._breakpoints.add(addr)
+            if self.backend and self.backend.is_connected():
+                try:
+                    self.backend.set_breakpoint(addr)
+                except Exception as e:
+                    self.result_queue.put(('STATUS', f"Set Breakpoint Error: {e}"))
+        elif cmd == CMD_REMOVE_BREAKPOINT:
+            addr = payload
+            self._breakpoints.discard(addr)
+            if self.backend and self.backend.is_connected():
+                try:
+                    self.backend.remove_breakpoint(addr)
+                except Exception as e:
+                    self.result_queue.put(('STATUS', f"Remove Breakpoint Error: {e}"))
+        elif cmd == CMD_READ_REGS_AND_STACK:
+            if self.backend and self.backend.is_connected():
+                try:
+                    is_halt = self.backend.is_halted()
+                    if is_halt:
+                        # 读取关键内核寄存器 (R0-R12, SP, LR, PC, xPSR)
+                        regs = {}
+                        reg_names = [
+                            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8",
+                            "r9", "r10", "r11", "r12", "sp", "lr", "pc", "xpsr"
+                        ]
+                        for name in reg_names:
+                            try:
+                                regs[name] = self.backend.read_core_register(name)
+                            except:
+                                regs[name] = 0
+                        
+                        # 从栈指针 SP 处向上读取 512 字节栈数据以进行栈回溯
+                        sp_val = regs.get("sp", 0)
+                        stack_bytes = b""
+                        if sp_val > 0x10000000: # 合理的 RAM 地址起点
+                            try:
+                                # 读取 512 字节
+                                stack_bytes = self.backend.read_bytes(sp_val, 512) or b""
+                            except:
+                                pass
+                        
+                        self.result_queue.put(('REGS_AND_STACK', (regs, stack_bytes)))
+                    else:
+                        self.result_queue.put(('REGS_AND_STACK', (None, b"")))
+                except Exception as e:
+                    self.result_queue.put(('ERROR', f"Read Registers Failed: {e}"))
+
+    # ==========================================
+    # STL 解析引擎
+    # ==========================================
+    def _extract_stl(self, n_info, base_offset, addr, full_data, stl_results):
+        type_name = getattr(n_info, 'type_name', '')
+
+        if "vector<" in type_name:
+            start_off = self._find_exact_offset(getattr(n_info, 'members', []),
+                                                ["_M_start"])
+            finish_off = self._find_exact_offset(getattr(n_info, 'members', []),
+                                                 ["_M_finish"])
+            if start_off is None: start_off = 0
+            if finish_off is None: finish_off = 4
+            req_size = finish_off + 4
+            v_data = full_data[
+                base_offset:base_offset + req_size] if base_offset + req_size <= len(
+                full_data) else self.backend.read_bytes(addr + base_offset,
+                                                        req_size)
+            if v_data and len(v_data) >= req_size:
+                parsed = self._parse_vector_raw(v_data, start_off, finish_off)
+                if parsed: stl_results[(addr + base_offset, type_name)] = parsed
+
+        elif "map<" in type_name:
+            parent_off = self._find_exact_offset(getattr(n_info, 'members', []),
+                                                 ["_M_parent"])
+            count_off = self._find_exact_offset(getattr(n_info, 'members', []),
+                                                ["_M_node_count"])
+            if parent_off is None: parent_off = 4
+            if count_off is None: count_off = 16
+            req_size = count_off + 4
+            m_data = full_data[
+                base_offset:base_offset + req_size] if base_offset + req_size <= len(
+                full_data) else self.backend.read_bytes(addr + base_offset,
+                                                        req_size)
+            if m_data and len(m_data) >= req_size:
+                parsed = self._parse_map_raw(m_data, parent_off, count_off)
+                if parsed: stl_results[(addr + base_offset, type_name)] = parsed
+
+        elif "basic_string<char" in type_name or type_name == "string":
+            p_off = self._find_exact_offset(getattr(n_info, 'members', []),
+                                            ["_M_p"])
+            len_off = self._find_exact_offset(getattr(n_info, 'members', []),
+                                              ["_M_string_length", "_M_length"])
+            if p_off is None: p_off = 0
+            if len_off is None: len_off = 4
+            req_size = max(p_off, len_off) + 4
+            s_data = full_data[
+                base_offset:base_offset + req_size] if base_offset + req_size <= len(
+                full_data) else self.backend.read_bytes(addr + base_offset,
+                                                        req_size)
+            if s_data and len(s_data) >= req_size:
+                parsed = self._parse_string_raw(s_data, p_off, len_off)
+                if parsed: stl_results[(addr + base_offset, type_name)] = parsed
+
+        elif "list<" in type_name:
+            node_off = self._find_exact_offset(getattr(n_info, 'members', []),
+                                               ["_M_node"])
+            if node_off is None: node_off = 0
+            req_size = node_off + 8
+            l_data = full_data[
+                base_offset:base_offset + req_size] if base_offset + req_size <= len(
+                full_data) else self.backend.read_bytes(addr + base_offset,
+                                                        req_size)
+            if l_data and len(l_data) >= req_size:
+                parsed = self._parse_list_raw(l_data, node_off,
+                                              addr + base_offset)
+                if parsed: stl_results[(addr + base_offset, type_name)] = parsed
+
+        for child in getattr(n_info, 'members', []):
+            self._extract_stl(child, base_offset + getattr(child, 'offset', 0),
+                              addr, full_data, stl_results)
+
+    def _find_exact_offset(self, members, target_names):
+        for m in members:
+            if m.name in target_names: return m.offset
+            if m.members:
+                sub = self._find_exact_offset(m.members, target_names)
+                if sub is not None: return m.offset + sub
+        return None
+
+    def _parse_vector_raw(self, v_data, start_off, finish_off):
+        start_ptr = int.from_bytes(v_data[start_off:start_off + 4], 'little')
+        finish_ptr = int.from_bytes(v_data[finish_off:finish_off + 4], 'little')
+        if finish_ptr < start_ptr or finish_ptr - start_ptr > 100000: return None
+        if start_ptr == 0 or start_ptr == finish_ptr: return {'type': 'vector',
+                                                              'data': b'',
+                                                              'start_ptr': 0}
+        raw_data = self.backend.read_bytes(start_ptr, finish_ptr - start_ptr)
+        return {'type': 'vector', 'data': raw_data,
+                'start_ptr': start_ptr} if raw_data is not None else None
+
+    def _parse_map_raw(self, m_data, parent_off, count_off):
+        root_ptr = int.from_bytes(m_data[parent_off:parent_off + 4], 'little')
+        count = int.from_bytes(m_data[count_off:count_off + 4], 'little')
+        if count > 5000: return None
+        if count == 0: return {'type': 'map', 'nodes': []}
+        if root_ptr == 0 or root_ptr % 4 != 0: return None
+        nodes = []
+
+        def traverse(node_ptr, depth=0):
+            if node_ptr == 0 or depth > 30 or len(nodes) >= count: return
+            node_data = self.backend.read_bytes(node_ptr, 64)
+            if not node_data or len(node_data) < 16: return
+            left_ptr = int.from_bytes(node_data[8:12], 'little')
+            right_ptr = int.from_bytes(node_data[12:16], 'little')
+            if left_ptr: traverse(left_ptr, depth + 1)
+            nodes.append({'ptr': node_ptr + 16, 'payload': node_data[16:]})
+            if right_ptr: traverse(right_ptr, depth + 1)
+
+        traverse(root_ptr)
+        return {'type': 'map', 'nodes': nodes}
+
+    def _parse_string_raw(self, s_data, p_off, len_off):
+        ptr = int.from_bytes(s_data[p_off:p_off + 4], 'little')
+        length = int.from_bytes(s_data[len_off:len_off + 4], 'little')
+        if length > 5000 or ptr == 0: return None
+        if length == 0: return {'type': 'string', 'data': ""}
+        str_bytes = self.backend.read_bytes(ptr, length)
+        if str_bytes is None: return None
+        return {'type': 'string', 'data': str_bytes.decode('utf-8', 'replace')}
+
+    def _parse_list_raw(self, l_data, node_off, base_addr):
+        dummy_node_addr = base_addr + node_off
+        first_node_ptr = int.from_bytes(l_data[node_off:node_off + 4], 'little')
+        if first_node_ptr == 0 or first_node_ptr == dummy_node_addr:
+            return {'type': 'list', 'nodes': []}
+        nodes = []
+        curr_ptr = first_node_ptr
+        for _ in range(2000):
+            if curr_ptr == dummy_node_addr or curr_ptr == 0: break
+            node_full = self.backend.read_bytes(curr_ptr, 64)
+            if not node_full or len(node_full) < 8: break
+            next_ptr = int.from_bytes(node_full[0:4], 'little')
+            nodes.append({'ptr': curr_ptr + 8, 'payload': node_full[8:]})
+            curr_ptr = next_ptr
+        return {'type': 'list', 'nodes': nodes}
