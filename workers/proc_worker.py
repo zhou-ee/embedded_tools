@@ -4,6 +4,7 @@ import multiprocessing
 import traceback
 import sys
 import os
+from queue import Empty
 
 # 确保子进程能正确解析路径并导入 core 模块
 base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -28,6 +29,11 @@ CMD_SET_BREAKPOINT = 'SET_BREAKPOINT'
 CMD_UPDATE_BREAKPOINT = 'UPDATE_BREAKPOINT'
 CMD_REMOVE_BREAKPOINT = 'REMOVE_BREAKPOINT'
 CMD_READ_REGS_AND_STACK = 'READ_REGS_AND_STACK'
+CMD_CONTINUE = 'CONTINUE'
+CMD_HALT = 'HALT'
+CMD_STEP_INTO = 'STEP_INTO'
+CMD_STEP_OVER = 'STEP_OVER'
+CMD_STEP_OUT = 'STEP_OUT'
 
 
 class MonitorProcess(multiprocessing.Process):
@@ -46,6 +52,9 @@ class MonitorProcess(multiprocessing.Process):
         self._running = True
         self._breakpoints = {}
         self._held_break_addr = None
+        self._temp_breakpoints = {}
+        self._suspended_breakpoints = set()
+        self._ignore_break_once = {}
         self._condition_eval = SafeConditionEvaluator()
 
     def run(self):
@@ -64,6 +73,10 @@ class MonitorProcess(multiprocessing.Process):
             except:
                 pass
             self.backend = None
+        self._temp_breakpoints.clear()
+        self._suspended_breakpoints.clear()
+        self._held_break_addr = None
+        self._ignore_break_once.clear()
 
     def _update_scope_blocks(self):
         if not self._scope_targets:
@@ -98,6 +111,8 @@ class MonitorProcess(multiprocessing.Process):
 
         next_watch_time = 0.0
         next_scope_time = 0.0
+        next_status_time = 0.0
+        next_connection_retry_time = 0.0
 
         scope_batch_buffer = []
         last_flush_time = 0.0
@@ -107,25 +122,27 @@ class MonitorProcess(multiprocessing.Process):
 
         while self._running:
             # 1. 优先处理主进程下发的命令
-            while not self.cmd_queue.empty():
+            while True:
                 try:
                     cmd, payload = self.cmd_queue.get_nowait()
                     self._handle_command(cmd, payload)
                     if not self._running:
                         self._safe_close_backend()
                         return
-                except:
+                except Empty:
+                    break
+                except Exception:
                     break
 
             now = time.perf_counter()
 
             # 【核心护盾 1】：严格的安全校验，断线检测
             if self.backend is None or not self.backend.is_connected():
-                if now - next_watch_time > 1.0:
+                if now >= next_connection_retry_time:
                     self.result_queue.put(
                         ('STATUS', "Lost connection. Waiting..."))
                     self._safe_close_backend()
-                    time.sleep(0.5)
+                    time.sleep(0.2)
 
                     self.backend = create_backend(self.backend_config)
                     if self.backend.probe_check():
@@ -137,12 +154,12 @@ class MonitorProcess(multiprocessing.Process):
                                 self._apply_enabled_breakpoints()
                         except Exception:
                             pass
-                    next_watch_time = time.perf_counter() + 1.0
-                time.sleep(0.1)
+                    next_connection_retry_time = time.perf_counter() + 1.0
+                time.sleep(0.05)
                 continue
 
             scope_interval = 1.0 / max(1.0, self._scope_freq)
-            watch_interval = 0.1
+            watch_interval = 0.08
 
             # --- 示波器高频块读取 ---
             scope_fatal = False
@@ -201,7 +218,10 @@ class MonitorProcess(multiprocessing.Process):
                 results, stl_results = {}, {}
                 watch_fatal = False
                 try:
-                    is_halted = self.backend.is_halted()
+                    is_halted = False
+                    if now >= next_status_time:
+                        is_halted = self.backend.is_halted()
+                        next_status_time = now + 0.15
                     if is_halted:
                         self._service_breakpoint_state()
                         is_halted = self.backend.is_halted()
@@ -265,6 +285,16 @@ class MonitorProcess(multiprocessing.Process):
                         self.result_queue.put(('STATUS', "Halted"))
                 except Exception as e:
                     self.result_queue.put(('ERROR', f"Control Error: {e}"))
+        elif cmd == CMD_CONTINUE:
+            self._command_continue()
+        elif cmd == CMD_HALT:
+            self._command_halt()
+        elif cmd == CMD_STEP_INTO:
+            self._command_step_into()
+        elif cmd == CMD_STEP_OVER:
+            self._command_step_over()
+        elif cmd == CMD_STEP_OUT:
+            self._command_step_out()
         elif cmd == CMD_WRITE_MEM:
             addr, data = payload
             if self.backend and self.backend.is_connected():
@@ -277,6 +307,10 @@ class MonitorProcess(multiprocessing.Process):
         elif cmd == CMD_RESET:
             if self.backend and self.backend.is_connected():
                 try:
+                    self._clear_all_temp_breakpoints()
+                    self._restore_suspended_breakpoints()
+                    self._held_break_addr = None
+                    self._ignore_break_once.clear()
                     self.backend.reset()
                     self.result_queue.put(('STATUS', "Reset Target"))
                 except:
@@ -303,7 +337,7 @@ class MonitorProcess(multiprocessing.Process):
                 self._held_break_addr = None
             if self.backend and self.backend.is_connected():
                 try:
-                    if bp.enabled:
+                    if bp.enabled or bp.clean_addr in self._temp_breakpoints:
                         self.backend.set_breakpoint(bp.clean_addr)
                 except Exception as e:
                     self.result_queue.put(('STATUS', f"Set Breakpoint Error: {e}"))
@@ -314,7 +348,10 @@ class MonitorProcess(multiprocessing.Process):
                 self._held_break_addr = None
             if self.backend and self.backend.is_connected():
                 try:
-                    self.backend.remove_breakpoint(addr)
+                    if addr in self._temp_breakpoints:
+                        self.backend.set_breakpoint(addr)
+                    else:
+                        self.backend.remove_breakpoint(addr)
                 except Exception as e:
                     self.result_queue.put(('STATUS', f"Remove Breakpoint Error: {e}"))
         elif cmd == CMD_READ_REGS_AND_STACK:
@@ -342,6 +379,8 @@ class MonitorProcess(multiprocessing.Process):
                     enabled=bool(payload.get("enabled", True)),
                     hit_count=int(payload.get("hit_count", 0)),
                     symbol_refs=payload.get("symbol_refs", {}) or {},
+                    source_file=str(payload.get("source_file", "")),
+                    source_line=int(payload.get("source_line", 0)),
                 )
                 return bp if bp.addr else None
             except Exception:
@@ -364,21 +403,247 @@ class MonitorProcess(multiprocessing.Process):
         for bp in self._breakpoints.values():
             if bp.enabled:
                 self.backend.set_breakpoint(bp.clean_addr)
+        for addr in self._temp_breakpoints:
+            self.backend.set_breakpoint(addr)
 
     def _resume_from_halt(self):
         pc = self.backend.read_core_register("pc") & ~1
+        temp_addr, _ = self._find_temp_breakpoint_for_pc(pc)
+        if temp_addr is not None:
+            self._clear_temp_breakpoint(temp_addr)
+            self._restore_suspended_breakpoints()
+            self._ignore_break_once.clear()
+            self._held_break_addr = None
+            self.backend.resume()
+            return
+
         bp = self._find_breakpoint_for_pc(pc)
         if bp:
-            self.backend.remove_breakpoint(bp.clean_addr)
-            self.backend.step()
-            self.backend.set_breakpoint(bp.clean_addr)
+            self._single_step_over_user_breakpoint(bp)
+        else:
+            self._ignore_break_once.clear()
             self._held_break_addr = None
         self.backend.resume()
+
+    def _command_continue(self):
+        if not self._ensure_connected():
+            return
+        try:
+            if self.backend.is_halted():
+                self._resume_from_halt()
+            else:
+                self.backend.resume()
+            self.result_queue.put(('STATUS', "Running"))
+        except Exception as e:
+            self.result_queue.put(('ERROR', f"Continue failed: {e}"))
+
+    def _command_halt(self):
+        if not self._ensure_connected():
+            return
+        try:
+            self.backend.halt()
+            self._clear_all_temp_breakpoints()
+            self._restore_suspended_breakpoints()
+            self._ignore_break_once.clear()
+            self._held_break_addr = None
+            self.result_queue.put(('STATUS', "Halted"))
+            self._emit_regs_and_stack()
+        except Exception as e:
+            self.result_queue.put(('ERROR', f"Halt failed: {e}"))
+
+    def _command_step_into(self):
+        if not self._ensure_halted("step into"):
+            return
+        try:
+            pc = self.backend.read_core_register("pc") & ~1
+            bp = self._find_breakpoint_for_pc(pc)
+            if bp:
+                self._single_step_over_user_breakpoint(bp)
+            else:
+                self.backend.step()
+                self._held_break_addr = None
+            self.result_queue.put(('STATUS', "Step into complete"))
+            self._emit_regs_and_stack()
+        except Exception as e:
+            self.result_queue.put(('ERROR', f"Step into failed: {e}"))
+
+    def _command_step_over(self):
+        if not self._ensure_halted("step over"):
+            return
+        try:
+            pc = self.backend.read_core_register("pc") & ~1
+            bp = self._find_breakpoint_for_pc(pc)
+            instr = self._read_thumb_instruction(pc)
+
+            if instr["is_call"]:
+                next_addr = instr["next_addr"]
+                if not self._valid_code_addr(next_addr):
+                    self.result_queue.put(('STATUS', "Cannot step over: next PC is invalid"))
+                    return
+                if bp:
+                    self._suspend_user_breakpoint(bp.clean_addr)
+                if self._set_temp_breakpoint(next_addr, "Step over complete"):
+                    self._held_break_addr = None
+                    self.backend.resume()
+                    self.result_queue.put(('STATUS', f"Step over running to 0x{next_addr:08X}"))
+                else:
+                    self._restore_suspended_breakpoints()
+            else:
+                if bp:
+                    self._single_step_over_user_breakpoint(bp)
+                else:
+                    self.backend.step()
+                    self._held_break_addr = None
+                self.result_queue.put(('STATUS', "Step over complete"))
+                self._emit_regs_and_stack()
+        except Exception as e:
+            self._restore_suspended_breakpoints()
+            self.result_queue.put(('ERROR', f"Step over failed: {e}"))
+
+    def _command_step_out(self):
+        if not self._ensure_halted("step out"):
+            return
+        try:
+            lr = self.backend.read_core_register("lr") & ~1
+            if not self._valid_code_addr(lr):
+                self.result_queue.put(('STATUS', f"Cannot step out: invalid LR 0x{lr:08X}"))
+                return
+
+            pc = self.backend.read_core_register("pc") & ~1
+            bp = self._find_breakpoint_for_pc(pc)
+            if bp:
+                self._suspend_user_breakpoint(bp.clean_addr)
+            if self._set_temp_breakpoint(lr, "Step out complete"):
+                self._held_break_addr = None
+                self.backend.resume()
+                self.result_queue.put(('STATUS', f"Step out running to 0x{lr:08X}"))
+            else:
+                self._restore_suspended_breakpoints()
+        except Exception as e:
+            self._restore_suspended_breakpoints()
+            self.result_queue.put(('ERROR', f"Step out failed: {e}"))
+
+    def _ensure_connected(self):
+        if self.backend and self.backend.is_connected():
+            return True
+        self.result_queue.put(('STATUS', "Target is not connected"))
+        return False
+
+    def _ensure_halted(self, action):
+        if not self._ensure_connected():
+            return False
+        if self.backend.is_halted():
+            return True
+        self.result_queue.put(('STATUS', f"Cannot {action}: target is running"))
+        return False
+
+    def _emit_regs_and_stack(self):
+        regs, stack_bytes = self._read_regs_and_stack()
+        self.result_queue.put(('REGS_AND_STACK', (regs, stack_bytes)))
+
+    def _single_step_over_user_breakpoint(self, bp):
+        self.backend.remove_breakpoint(bp.clean_addr)
+        stepped = False
+        try:
+            self.backend.step()
+            stepped = True
+        finally:
+            if bp.enabled:
+                self.backend.set_breakpoint(bp.clean_addr)
+        if stepped:
+            self._mark_offset_break_ignored(bp.clean_addr)
+        self._held_break_addr = None
+
+    def _mark_offset_break_ignored(self, addr):
+        try:
+            pc = self.backend.read_core_register("pc") & ~1
+            self._ignore_break_once[addr & ~1] = pc
+        except Exception:
+            pass
+
+    def _suspend_user_breakpoint(self, addr):
+        addr = addr & ~1
+        bp = self._breakpoints.get(addr)
+        if not bp or not bp.enabled or addr in self._suspended_breakpoints:
+            return
+        self.backend.remove_breakpoint(addr)
+        self._suspended_breakpoints.add(addr)
+
+    def _restore_suspended_breakpoints(self):
+        if not self.backend or not self.backend.is_connected():
+            self._suspended_breakpoints.clear()
+            return
+        for addr in list(self._suspended_breakpoints):
+            bp = self._breakpoints.get(addr)
+            if bp and bp.enabled:
+                self.backend.set_breakpoint(addr)
+        self._suspended_breakpoints.clear()
+
+    def _set_temp_breakpoint(self, addr, reason):
+        addr = addr & ~1
+        if not self._valid_code_addr(addr):
+            return False
+        self._temp_breakpoints[addr] = reason
+        if not self._is_user_breakpoint_active(addr):
+            self.backend.set_breakpoint(addr)
+        return True
+
+    def _clear_temp_breakpoint(self, addr):
+        addr = addr & ~1
+        self._temp_breakpoints.pop(addr, None)
+        if not self._is_user_breakpoint_active(addr):
+            self.backend.remove_breakpoint(addr)
+
+    def _clear_all_temp_breakpoints(self):
+        for addr in list(self._temp_breakpoints.keys()):
+            self._clear_temp_breakpoint(addr)
+
+    def _is_user_breakpoint_enabled(self, addr):
+        bp = self._breakpoints.get(addr & ~1)
+        return bool(bp and bp.enabled)
+
+    def _is_user_breakpoint_active(self, addr):
+        addr = addr & ~1
+        return self._is_user_breakpoint_enabled(addr) and addr not in self._suspended_breakpoints
+
+    def _valid_code_addr(self, addr):
+        addr = int(addr) & ~1
+        return 0 < addr < 0xE0000000 and addr not in (0xFFFFFFFE, 0xFFFFFFFC)
+
+    def _read_thumb_instruction(self, pc):
+        data = self.backend.read_bytes(pc, 4) or b""
+        if len(data) < 2:
+            return {"halfword": 0, "is_32bit": False, "is_call": False, "next_addr": pc + 2}
+
+        first = int.from_bytes(data[:2], "little")
+        is_32bit = (first & 0xF800) in (0xE800, 0xF000, 0xF800)
+        next_addr = pc + (4 if is_32bit else 2)
+        second = int.from_bytes(data[2:4], "little") if len(data) >= 4 else 0
+
+        # Thumb BL/BLX immediate and BLX register forms.
+        is_bl_imm = is_32bit and (first & 0xF800) == 0xF000 and (second & 0xD000) == 0xD000
+        is_blx_reg = (first & 0xFF87) == 0x4780
+        return {
+            "halfword": first,
+            "is_32bit": is_32bit,
+            "is_call": bool(is_bl_imm or is_blx_reg),
+            "next_addr": next_addr,
+        }
 
     def _service_breakpoint_state(self):
         if not self.backend or not self.backend.is_connected():
             return
         pc = self.backend.read_core_register("pc") & ~1
+        temp_addr, temp_reason = self._find_temp_breakpoint_for_pc(pc)
+        if temp_addr is not None:
+            self._clear_temp_breakpoint(temp_addr)
+            self._restore_suspended_breakpoints()
+            self._ignore_break_once.clear()
+            self._held_break_addr = None
+            self.result_queue.put(('STATUS', temp_reason))
+            self._emit_regs_and_stack()
+            return
+
         bp = self._find_breakpoint_for_pc(pc)
         if not bp:
             self._held_break_addr = None
@@ -398,6 +663,8 @@ class MonitorProcess(multiprocessing.Process):
                 reason = f" condition error: {exc}"
 
         if should_stop:
+            self._clear_all_temp_breakpoints()
+            self._restore_suspended_breakpoints()
             self._held_break_addr = bp.clean_addr
             label = bp.label or f"0x{bp.clean_addr:08X}"
             cond_text = f" if {bp.condition}" if bp.condition.strip() else ""
@@ -420,21 +687,39 @@ class MonitorProcess(multiprocessing.Process):
         }))
         self.result_queue.put(('STATUS', f"Breakpoint skipped: {bp.label or hex(bp.clean_addr)}"))
         try:
-            self.backend.remove_breakpoint(bp.clean_addr)
-            self.backend.step()
-            self.backend.set_breakpoint(bp.clean_addr)
+            self._single_step_over_user_breakpoint(bp)
             self.backend.resume()
         except Exception as exc:
             self.result_queue.put(('ERROR', f"Conditional breakpoint resume failed: {exc}"))
         self._held_break_addr = None
 
     def _find_breakpoint_for_pc(self, pc):
-        candidates = {pc & ~1, (pc - 2) & ~1, (pc - 4) & ~1}
-        for addr in candidates:
+        pc = pc & ~1
+        candidates = [(pc, 0), ((pc - 2) & ~1, 2), ((pc - 4) & ~1, 4)]
+        for addr, offset in candidates:
+            if offset and self._should_ignore_offset_break(addr, pc):
+                continue
             bp = self._breakpoints.get(addr)
             if bp and bp.enabled:
                 return bp
         return None
+
+    def _find_temp_breakpoint_for_pc(self, pc):
+        pc = pc & ~1
+        candidates = [pc, (pc - 2) & ~1, (pc - 4) & ~1]
+        for addr in candidates:
+            if addr in self._temp_breakpoints:
+                return addr, self._temp_breakpoints[addr]
+        return None, ""
+
+    def _should_ignore_offset_break(self, addr, pc):
+        ignore_pc = self._ignore_break_once.get(addr)
+        if ignore_pc is None:
+            return False
+        if ignore_pc == pc:
+            return True
+        self._ignore_break_once.pop(addr, None)
+        return False
 
     def _read_condition_context(self, bp):
         context = {}

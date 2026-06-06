@@ -6,7 +6,8 @@ from workers.proc_worker import (
     CMD_WRITE_MEM, CMD_UPDATE_TARGETS, CMD_RESET,
     CMD_UPDATE_SCOPE_TARGETS, CMD_SET_SCOPE_FREQ,
     CMD_SET_BREAKPOINT, CMD_UPDATE_BREAKPOINT, CMD_REMOVE_BREAKPOINT,
-    CMD_READ_REGS_AND_STACK
+    CMD_READ_REGS_AND_STACK, CMD_CONTINUE, CMD_HALT, CMD_STEP_INTO,
+    CMD_STEP_OVER, CMD_STEP_OUT
 )
 
 
@@ -89,6 +90,21 @@ class MonitorEngine(QThread):
 
     def toggle_halt(self):
         self.cmd_queue.put((CMD_HALT_RESUME, None))
+
+    def continue_run(self):
+        self.cmd_queue.put((CMD_CONTINUE, None))
+
+    def halt_target(self):
+        self.cmd_queue.put((CMD_HALT, None))
+
+    def step_into(self):
+        self.cmd_queue.put((CMD_STEP_INTO, None))
+
+    def step_over(self):
+        self.cmd_queue.put((CMD_STEP_OVER, None))
+
+    def step_out(self):
+        self.cmd_queue.put((CMD_STEP_OUT, None))
 
     def enqueue_write(self, addr, data: bytes):
         self.cmd_queue.put((CMD_WRITE_MEM, (addr, data)))

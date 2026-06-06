@@ -1,6 +1,7 @@
 import os
 import traceback
 import bisect
+from collections import defaultdict
 from elftools.elf.elffile import ELFFile
 from core.demangler import ARMDemangler
 from core.types import SymbolInfo, SymbolMember
@@ -13,6 +14,7 @@ class ElfParser:
         self.symbols = []
         self.functions = []
         self.line_entries = []
+        self.line_addr_index = defaultdict(list)
         self.dwarf = None
         self.addr_cache = {}
         self.type_def_cache = {}
@@ -42,7 +44,9 @@ class ElfParser:
                         self.functions.append({
                             'name': name,
                             'start': addr & ~1,
-                            'end': (addr & ~1) + size
+                            'end': (addr & ~1) + size,
+                            'file': "",
+                            'line': 0,
                         })
             self._batch_demangle_functions()
             self.functions.sort(key=lambda x: x['start'])
@@ -54,6 +58,7 @@ class ElfParser:
 
             # 2. 解析 DWARF 行号表，构建 PC -> 文件行号的索引
             self.line_entries = []
+            self.line_addr_index = defaultdict(list)
             for CU in self.dwarf.iter_CUs():
                 try:
                     lineprog = self.dwarf.line_program_for_CU(CU)
@@ -82,10 +87,14 @@ class ElfParser:
                         
                         # 规范化文件路径 (替换为斜杠)
                         filename = filename.replace('\\', '/')
-                        self.line_entries.append((entry.state.address & ~1, filename, entry.state.line))
+                        addr = entry.state.address & ~1
+                        line = entry.state.line
+                        self.line_entries.append((addr, filename, line))
+                        self._index_line_addr(filename, line, addr)
                 except Exception:
                     pass
             self.line_entries.sort(key=lambda x: x[0])
+            self._annotate_function_sources()
 
             # 3. 提取全局/静态变量图纸与实例 (单路循环优化)
             variable_dies = []
@@ -131,6 +140,14 @@ class ElfParser:
                 return f['name']
         return None
 
+    def get_function(self, name):
+        if not name:
+            return None
+        for f in self.functions:
+            if f.get('name') == name:
+                return f
+        return None
+
     def get_line_by_pc(self, pc):
         if not self.line_entries:
             return None, None
@@ -144,6 +161,57 @@ class ElfParser:
             if pc_clean - addr < 0x2000:
                 return filename, line
         return None, None
+
+    def get_addr_by_line(self, filename, line):
+        if not filename or not line or not self.line_addr_index:
+            return None
+
+        norm = self._norm_source_path(filename)
+        keys = [
+            (norm, int(line)),
+            (norm.lower(), int(line)),
+        ]
+        for key in keys:
+            addrs = self.line_addr_index.get(key)
+            if addrs:
+                return min(addrs)
+
+        norm_lower = norm.lower()
+        basename_key = os.path.basename(norm).lower()
+        best_addrs = []
+        for (path_key, line_key), addrs in self.line_addr_index.items():
+            if line_key != int(line):
+                continue
+            path_lower = path_key.lower()
+            if path_lower == basename_key:
+                continue
+            if norm_lower.endswith(path_lower) or path_lower.endswith(norm_lower):
+                best_addrs.extend(addrs)
+        if best_addrs:
+            return min(best_addrs)
+
+        addrs = self.line_addr_index.get((basename_key, int(line)))
+        if addrs:
+            return min(addrs)
+
+        return None
+
+    def _index_line_addr(self, filename, line, addr):
+        if not filename or not line or addr <= 0:
+            return
+        norm = self._norm_source_path(filename)
+        keys = {
+            (norm, int(line)),
+            (norm.lower(), int(line)),
+            (os.path.basename(norm).lower(), int(line)),
+        }
+        for key in keys:
+            bucket = self.line_addr_index[key]
+            if addr not in bucket:
+                bucket.append(addr)
+
+    def _norm_source_path(self, filename):
+        return os.path.normpath(filename).replace("\\", "/")
 
     def _batch_demangle_functions(self):
         targets = [f['name'] for f in self.functions if f['name'].startswith('_Z')]
@@ -196,6 +264,7 @@ class ElfParser:
 
         type_name, size, members, is_ptr, p_size, enum_map = self._resolve_type(
             work_die)
+        source_file, source_line = self._get_decl_location(die, work_die)
 
         if addr in self.addr_cache:
             existing = self.addr_cache[addr]
@@ -203,11 +272,50 @@ class ElfParser:
                 "void", "unknown"]:
                 self.addr_cache[addr] = SymbolInfo(raw_name, addr, size,
                                                    type_name, members, is_ptr,
-                                                   p_size, enum_map)
+                                                   p_size, enum_map,
+                                                   source_file, source_line)
             return
 
         self.addr_cache[addr] = SymbolInfo(raw_name, addr, size, type_name,
-                                           members, is_ptr, p_size, enum_map)
+                                           members, is_ptr, p_size, enum_map,
+                                           source_file, source_line)
+
+    def _get_decl_location(self, die, fallback_die=None):
+        loc_die = die
+        if not loc_die.attributes.get('DW_AT_decl_file') and fallback_die is not None:
+            loc_die = fallback_die
+
+        file_attr = loc_die.attributes.get('DW_AT_decl_file') if loc_die else None
+        line_attr = loc_die.attributes.get('DW_AT_decl_line') if loc_die else None
+        if not file_attr:
+            return "", 0
+
+        try:
+            line = int(line_attr.value) if line_attr else 0
+            lineprog = self.dwarf.line_program_for_CU(loc_die.cu)
+            file_entries = lineprog['file_entry']
+            idx = int(file_attr.value) - 1
+            if not (0 <= idx < len(file_entries)):
+                return "", line
+
+            entry = file_entries[idx]
+            filename = entry.name.decode('utf-8', 'ignore')
+            dir_idx = entry.dir_index - 1
+            include_dirs = lineprog['include_directory']
+            if 0 <= dir_idx < len(include_dirs):
+                dirname = include_dirs[dir_idx].decode('utf-8', 'ignore')
+                filename = os.path.join(dirname, filename)
+            return filename.replace('\\', '/'), line
+        except Exception:
+            return "", 0
+
+    def _annotate_function_sources(self):
+        if not self.functions or not self.line_entries:
+            return
+        for f in self.functions:
+            file_name, line_num = self.get_line_by_pc(f['start'])
+            f['file'] = file_name or ""
+            f['line'] = line_num or 0
 
     def _evaluate_address(self, loc_attr):
         val = loc_attr.value

@@ -279,8 +279,9 @@ class OpenOCDBackend:
             if startupinfo: startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             self.proc = subprocess.Popen(
                 cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
                 startupinfo=startupinfo,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
             )

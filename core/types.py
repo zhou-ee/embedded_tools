@@ -22,6 +22,8 @@ class SymbolInfo:
     is_pointer: bool = False
     pointed_size: int = 0
     enum_map: Dict[int, str] = field(default_factory=dict)
+    source_file: str = ""
+    source_line: int = 0
 
     def __repr__(self):
         return f"<Sym: {self.name} ({self.type_name}) @ {hex(self.addr)}>"
@@ -35,6 +37,8 @@ class DebugBreakpoint:
     enabled: bool = True
     hit_count: int = 0
     symbol_refs: Dict[str, SymbolInfo] = field(default_factory=dict)
+    source_file: str = ""
+    source_line: int = 0
 
     @property
     def clean_addr(self):

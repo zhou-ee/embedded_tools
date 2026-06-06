@@ -10,11 +10,12 @@ from PyQt6.QtWidgets import (
     QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
     QAbstractItemView, QInputDialog, QApplication,
     QComboBox, QLabel, QFrame, QTabWidget, QSpacerItem, QSizePolicy,
-    QPlainTextEdit, QTreeView, QMenu
+    QPlainTextEdit, QTreeView, QMenu, QTextEdit
 )
-from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression
+from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression, QRect, QSize, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut, QSyntaxHighlighter, \
-    QTextCharFormat, QColor, QFont, QFileSystemModel
+    QTextCharFormat, QColor, QFont, QFileSystemModel, QPainter, QTextFormat, \
+    QFontDatabase, QTextCursor
 
 from core.elf import ElfParser
 from core.types import DebugBreakpoint, SymbolInfo
@@ -26,6 +27,16 @@ from ui.theme_manager import ThemeManager
 from ui.components import AutoTableWidget
 
 
+def create_code_font(point_size=10):
+    preferred_families = ["JetBrains Mono", "Cascadia Mono", "Consolas", "Courier New"]
+    available_families = set(QFontDatabase.families())
+    family = next((name for name in preferred_families if name in available_families), "monospace")
+    font = QFont(family, point_size)
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    font.setFixedPitch(True)
+    return font
+
+
 # ----------------- C/C++ 语法高亮类 -----------------
 class CCppHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
@@ -33,7 +44,7 @@ class CCppHighlighter(QSyntaxHighlighter):
         self.highlightingRules = []
 
         keywordFormat = QTextCharFormat()
-        keywordFormat.setForeground(QColor("#cf8e6d"))
+        keywordFormat.setForeground(QColor("#c678dd"))
         keywordFormat.setFontWeight(QFont.Weight.Bold)
         keywords = ["return", "if", "else", "for", "while", "do", "switch",
                     "case", "default", "break", "continue", "struct", "class",
@@ -46,7 +57,7 @@ class CCppHighlighter(QSyntaxHighlighter):
                 (QRegularExpression(rf"\b{word}\b"), keywordFormat))
 
         typeFormat = QTextCharFormat()
-        typeFormat.setForeground(QColor("#b3ae60"))
+        typeFormat.setForeground(QColor("#e5c07b"))
         types = ["int", "float", "double", "char", "void", "bool", "unsigned",
                  "signed", "short", "long", "size_t", "uint8_t", "uint16_t",
                  "uint32_t", "int8_t", "int16_t", "int32_t", "auto"]
@@ -55,17 +66,17 @@ class CCppHighlighter(QSyntaxHighlighter):
                 (QRegularExpression(rf"\b{word}\b"), typeFormat))
 
         preprocessorFormat = QTextCharFormat()
-        preprocessorFormat.setForeground(QColor("#b3ae60"))
+        preprocessorFormat.setForeground(QColor("#e5c07b"))
         self.highlightingRules.append(
             (QRegularExpression(r"#[^\n]*"), preprocessorFormat))
 
         functionFormat = QTextCharFormat()
-        functionFormat.setForeground(QColor("#56a8f5"))
+        functionFormat.setForeground(QColor("#61afef"))
         self.highlightingRules.append(
             (QRegularExpression(r"\b[A-Za-z0-9_]+(?=\()"), functionFormat))
 
         numberFormat = QTextCharFormat()
-        numberFormat.setForeground(QColor("#2aacb8"))
+        numberFormat.setForeground(QColor("#d19a66"))
         self.highlightingRules.append((QRegularExpression(
             r"\b[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?([fFlL]?)\b"), numberFormat))
         self.highlightingRules.append(
@@ -75,20 +86,20 @@ class CCppHighlighter(QSyntaxHighlighter):
             (QRegularExpression(r"\b0[xX][0-9a-fA-F]+\b"), numberFormat))
 
         stringFormat = QTextCharFormat()
-        stringFormat.setForeground(QColor("#6aab73"))
+        stringFormat.setForeground(QColor("#98c379"))
         self.highlightingRules.append(
             (QRegularExpression(r"\"[^\"]*\""), stringFormat))
         self.highlightingRules.append(
             (QRegularExpression(r"\'[^\']*\'"), stringFormat))
 
         self.singleLineCommentFormat = QTextCharFormat()
-        self.singleLineCommentFormat.setForeground(QColor("#7a7e85"))
+        self.singleLineCommentFormat.setForeground(QColor("#5c6370"))
         self.singleLineCommentFormat.setFontItalic(True)
         self.highlightingRules.append(
             (QRegularExpression(r"//[^\n]*"), self.singleLineCommentFormat))
 
         self.multiLineCommentFormat = QTextCharFormat()
-        self.multiLineCommentFormat.setForeground(QColor("#7a7e85"))
+        self.multiLineCommentFormat.setForeground(QColor("#5c6370"))
         self.multiLineCommentFormat.setFontItalic(True)
         self.commentStartExpression = QRegularExpression(r"/\*")
         self.commentEndExpression = QRegularExpression(r"\*/")
@@ -118,6 +129,305 @@ class CCppHighlighter(QSyntaxHighlighter):
             self.setFormat(startIndex, commentLength, self.multiLineCommentFormat)
             match = self.commentStartExpression.match(text, startIndex + commentLength)
             startIndex = match.capturedStart()
+
+
+class CMakeHighlighter(QSyntaxHighlighter):
+    def __init__(self, document):
+        super().__init__(document)
+        self.highlightingRules = []
+
+        command_format = QTextCharFormat()
+        command_format.setForeground(QColor("#61afef"))
+        commands = [
+            "add_compile_definitions", "add_compile_options", "add_custom_command",
+            "add_custom_target", "add_definitions", "add_executable",
+            "add_library", "add_subdirectory", "cmake_minimum_required",
+            "configure_file", "enable_language", "file", "find_package",
+            "get_filename_component", "include", "include_directories",
+            "link_directories", "list", "message", "option", "project",
+            "set", "set_property", "target_compile_definitions",
+            "target_compile_features", "target_compile_options",
+            "target_include_directories", "target_link_libraries",
+            "target_link_options", "target_sources"
+        ]
+        for word in commands:
+            self.highlightingRules.append(
+                (QRegularExpression(rf"(?i)\b{word}\b(?=\s*\()"), command_format))
+        self.highlightingRules.append(
+            (QRegularExpression(r"(?i)\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\()"), command_format))
+
+        keyword_format = QTextCharFormat()
+        keyword_format.setForeground(QColor("#c678dd"))
+        keyword_format.setFontWeight(QFont.Weight.Bold)
+        keywords = [
+            "if", "elseif", "else", "endif", "foreach", "endforeach",
+            "while", "endwhile", "function", "endfunction", "macro",
+            "endmacro", "return", "break", "continue", "AND", "OR", "NOT",
+            "ON", "OFF", "TRUE", "FALSE", "STREQUAL", "MATCHES", "EXISTS",
+            "DEFINED", "CACHE", "FORCE", "PUBLIC", "PRIVATE", "INTERFACE"
+        ]
+        for word in keywords:
+            self.highlightingRules.append(
+                (QRegularExpression(rf"(?i)\b{word}\b"), keyword_format))
+
+        variable_format = QTextCharFormat()
+        variable_format.setForeground(QColor("#56b6c2"))
+        self.highlightingRules.append(
+            (QRegularExpression(r"\$\{[^}\n]+\}"), variable_format))
+        self.highlightingRules.append(
+            (QRegularExpression(r"\$<[^>\n]+>"), variable_format))
+
+        string_format = QTextCharFormat()
+        string_format.setForeground(QColor("#98c379"))
+        self.highlightingRules.append(
+            (QRegularExpression(r"\"([^\"\\]|\\.)*\""), string_format))
+
+        number_format = QTextCharFormat()
+        number_format.setForeground(QColor("#d19a66"))
+        self.highlightingRules.append(
+            (QRegularExpression(r"\b[0-9]+(\.[0-9]+)?\b"), number_format))
+
+        comment_format = QTextCharFormat()
+        comment_format.setForeground(QColor("#5c6370"))
+        comment_format.setFontItalic(True)
+        self.highlightingRules.append(
+            (QRegularExpression(r"#[^\n]*"), comment_format))
+
+    def highlightBlock(self, text):
+        for pattern, fmt in self.highlightingRules:
+            match_iterator = pattern.globalMatch(text)
+            while match_iterator.hasNext():
+                match = match_iterator.next()
+                self.setFormat(match.capturedStart(), match.capturedLength(), fmt)
+
+
+class LineNumberArea(QWidget):
+    def __init__(self, editor):
+        super().__init__(editor)
+        self.editor = editor
+        self.setObjectName("LineNumberArea")
+
+    def sizeHint(self):
+        return QSize(self.editor.line_number_area_width(), 0)
+
+    def paintEvent(self, event):
+        self.editor.line_number_area_paint_event(event)
+
+    def mousePressEvent(self, event):
+        self.editor.line_number_area_mouse_press_event(event)
+
+    def mouseMoveEvent(self, event):
+        self.editor.line_number_area_mouse_move_event(event)
+
+    def leaveEvent(self, event):
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        super().leaveEvent(event)
+
+
+class CodeEditor(QPlainTextEdit):
+    sig_breakpoint_toggled = pyqtSignal(object, int)
+    sig_jump_requested = pyqtSignal(object, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("CodeEditor")
+        self.line_number_area = LineNumberArea(self)
+        self.breakpoint_markers = {}
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.setMouseTracking(True)
+        self.line_number_area.setMouseTracking(True)
+
+        self.setFont(create_code_font(10))
+        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
+        self.setCursorWidth(2)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+
+        self.blockCountChanged.connect(self.update_line_number_area_width)
+        self.updateRequest.connect(self.update_line_number_area)
+        self.cursorPositionChanged.connect(self.highlight_current_line)
+        self.update_line_number_area_width(0)
+        self.highlight_current_line()
+
+    def refresh_theme(self):
+        self.highlight_current_line()
+        self.line_number_area.update()
+
+    def set_breakpoint_markers(self, markers):
+        self.breakpoint_markers = {
+            int(line): bool(enabled)
+            for line, enabled in (markers or {}).items()
+            if int(line) > 0
+        }
+        self.line_number_area.update()
+
+    def is_dark_mode(self):
+        app = QApplication.instance()
+        if app is None:
+            return True
+        value = app.property("is_dark_mode")
+        return True if value is None else bool(value)
+
+    def editor_colors(self):
+        if self.is_dark_mode():
+            return {
+                "current_line": QColor("#2c313a"),
+                "line_number_area": QColor("#1f2329"),
+                "current_number": QColor("#abb2bf"),
+                "line_number": QColor("#5c6370"),
+                "breakpoint": QColor("#e06c75"),
+                "breakpoint_border": QColor("#be5046"),
+                "breakpoint_disabled": QColor("#5c6370"),
+                "gutter_hover": QColor("#313743"),
+            }
+        return {
+            "current_line": QColor("#eef4ff"),
+            "line_number_area": QColor("#eef1f6"),
+            "current_number": QColor("#111827"),
+            "line_number": QColor("#7d8793"),
+            "breakpoint": QColor("#dc2626"),
+            "breakpoint_border": QColor("#b91c1c"),
+            "breakpoint_disabled": QColor("#9ca3af"),
+            "gutter_hover": QColor("#dde8ff"),
+        }
+
+    def breakpoint_gutter_width(self):
+        return 20
+
+    def line_number_area_width(self):
+        digits = len(str(max(1, self.blockCount())))
+        return self.breakpoint_gutter_width() + 12 + self.fontMetrics().horizontalAdvance("9") * digits
+
+    def update_line_number_area_width(self, _):
+        self.setViewportMargins(self.line_number_area_width(), 0, 0, 0)
+
+    def update_line_number_area(self, rect, dy):
+        if dy:
+            self.line_number_area.scroll(0, dy)
+        else:
+            self.line_number_area.update(0, rect.y(), self.line_number_area.width(), rect.height())
+        if rect.contains(self.viewport().rect()):
+            self.update_line_number_area_width(0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        cr = self.contentsRect()
+        self.line_number_area.setGeometry(
+            QRect(cr.left(), cr.top(), self.line_number_area_width(), cr.height()))
+
+    def mousePressEvent(self, event):
+        if self._is_jump_mouse_event(event):
+            word = self.word_at_position(event.position().toPoint())
+            if word:
+                self.sig_jump_requested.emit(self, word)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_F12:
+            word = self.word_under_cursor()
+            if word:
+                self.sig_jump_requested.emit(self, word)
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def _is_jump_mouse_event(self, event):
+        if event.button() == Qt.MouseButton.MiddleButton:
+            return True
+        return (
+            event.button() == Qt.MouseButton.LeftButton
+            and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        )
+
+    def word_at_position(self, pos):
+        cursor = self.cursorForPosition(pos)
+        cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        return cursor.selectedText().strip()
+
+    def word_under_cursor(self):
+        cursor = self.textCursor()
+        cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        return cursor.selectedText().strip()
+
+    def line_number_at_gutter_pos(self, y):
+        block = self.firstVisibleBlock()
+        block_number = block.blockNumber()
+        top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+        bottom = top + int(self.blockBoundingRect(block).height())
+
+        while block.isValid() and top <= y:
+            if block.isVisible() and top <= y <= bottom:
+                return block_number + 1
+            block = block.next()
+            block_number += 1
+            top = bottom
+            if block.isValid():
+                bottom = top + int(self.blockBoundingRect(block).height())
+        return 0
+
+    def line_number_area_mouse_press_event(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if event.position().x() > self.breakpoint_gutter_width():
+            return
+        line = self.line_number_at_gutter_pos(int(event.position().y()))
+        if line > 0:
+            self.sig_breakpoint_toggled.emit(self, line)
+            event.accept()
+
+    def line_number_area_mouse_move_event(self, event):
+        if event.position().x() <= self.breakpoint_gutter_width():
+            self.line_number_area.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.line_number_area.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def highlight_current_line(self):
+        selection = QTextEdit.ExtraSelection()
+        selection.format.setBackground(self.editor_colors()["current_line"])
+        selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+        selection.cursor = self.textCursor()
+        selection.cursor.clearSelection()
+        self.setExtraSelections([selection])
+
+    def line_number_area_paint_event(self, event):
+        colors = self.editor_colors()
+        painter = QPainter(self.line_number_area)
+        painter.fillRect(event.rect(), colors["line_number_area"])
+
+        block = self.firstVisibleBlock()
+        block_number = block.blockNumber()
+        top = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+        bottom = top + int(self.blockBoundingRect(block).height())
+        current_block = self.textCursor().blockNumber()
+        gutter_width = self.breakpoint_gutter_width()
+        text_width = self.line_number_area.width() - gutter_width - 6
+
+        while block.isValid() and top <= event.rect().bottom():
+            if block.isVisible() and bottom >= event.rect().top():
+                line = block_number + 1
+                if line in self.breakpoint_markers:
+                    enabled = self.breakpoint_markers.get(line, True)
+                    radius = 5
+                    center_y = top + self.fontMetrics().height() // 2
+                    color = colors["breakpoint"] if enabled else colors["breakpoint_disabled"]
+                    painter.setBrush(color)
+                    painter.setPen(colors["breakpoint_border"] if enabled else colors["breakpoint_disabled"])
+                    painter.drawEllipse(
+                        gutter_width // 2 - radius,
+                        center_y - radius,
+                        radius * 2,
+                        radius * 2
+                    )
+                painter.setPen(colors["current_number"] if block_number == current_block else colors["line_number"])
+                painter.drawText(
+                    gutter_width, top, text_width, self.fontMetrics().height(),
+                    Qt.AlignmentFlag.AlignRight, str(line))
+            block = block.next()
+            block_number += 1
+            top = bottom
+            if block.isValid():
+                bottom = top + int(self.blockBoundingRect(block).height())
 
 
 # ----------------- 带宽高带宽容性判定 -----------------
@@ -191,12 +501,21 @@ class DebuggerWindow(QMainWindow):
         self.load_settings()
         self.on_backend_changed(self.cb_backend.currentText())
         self.apply_theme()
+        self.set_debug_controls_enabled(False)
         
         # 快捷键支持
         shortcut_save = QShortcut(QKeySequence("Ctrl+S"), self)
         shortcut_save.activated.connect(self.save_current_file)
         shortcut_build = QShortcut(QKeySequence("Ctrl+B"), self)
         shortcut_build.activated.connect(self.start_build)
+        shortcut_continue = QShortcut(QKeySequence("F5"), self)
+        shortcut_continue.activated.connect(self.continue_run)
+        shortcut_step_over = QShortcut(QKeySequence("F10"), self)
+        shortcut_step_over.activated.connect(self.step_over)
+        shortcut_step_into = QShortcut(QKeySequence("F11"), self)
+        shortcut_step_into.activated.connect(self.step_into)
+        shortcut_step_out = QShortcut(QKeySequence("Shift+F11"), self)
+        shortcut_step_out.activated.connect(self.step_out)
 
     # ----------------- UI 布局构建 -----------------
     def init_ui(self):
@@ -265,10 +584,30 @@ class DebuggerWindow(QMainWindow):
         self.btn_monitor.clicked.connect(self.toggle_monitor)
         row1.addWidget(self.btn_monitor)
 
+        self.btn_continue = QPushButton("▶ Continue")
+        self.btn_continue.setObjectName("btn_debug")
+        self.btn_continue.clicked.connect(self.continue_run)
+        row1.addWidget(self.btn_continue)
+
         self.btn_halt = QPushButton("⏸ Halt")
         self.btn_halt.setObjectName("btn_halt")
-        self.btn_halt.clicked.connect(self.toggle_halt)
+        self.btn_halt.clicked.connect(self.halt_target)
         row1.addWidget(self.btn_halt)
+
+        self.btn_step_over = QPushButton("↷ Step Over")
+        self.btn_step_over.setObjectName("btn_debug")
+        self.btn_step_over.clicked.connect(self.step_over)
+        row1.addWidget(self.btn_step_over)
+
+        self.btn_step_into = QPushButton("↓ Step Into")
+        self.btn_step_into.setObjectName("btn_debug")
+        self.btn_step_into.clicked.connect(self.step_into)
+        row1.addWidget(self.btn_step_into)
+
+        self.btn_step_out = QPushButton("↑ Step Out")
+        self.btn_step_out.setObjectName("btn_debug")
+        self.btn_step_out.clicked.connect(self.step_out)
+        row1.addWidget(self.btn_step_out)
 
         self.btn_reset = QPushButton("🔄 Reset")
         self.btn_reset.setObjectName("btn_reset")
@@ -368,7 +707,7 @@ class DebuggerWindow(QMainWindow):
         # Console Tab
         self.txt_log = QPlainTextEdit()
         self.txt_log.setReadOnly(True)
-        self.txt_log.setFont(QFont("Consolas", 10))
+        self.txt_log.setFont(create_code_font(10))
         self.debug_tabs.addTab(self.txt_log, "Build & Flash Console")
 
         # Breakpoints Tab
@@ -606,6 +945,7 @@ class DebuggerWindow(QMainWindow):
             editor = self.tab_widget.widget(i)
             if self.tab_files.get(editor) == path:
                 self.tab_widget.setCurrentIndex(i)
+                self.refresh_editor_breakpoint_markers(editor)
                 return
 
         # 检查是否为二进制文件
@@ -620,21 +960,24 @@ class DebuggerWindow(QMainWindow):
                 self.append_log(f"<span style='color:#e06c75'>Cannot read binary file: {path}</span><br>")
                 return
 
-        editor = QPlainTextEdit()
-        editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        editor = CodeEditor()
         editor.setPlainText(content)
-        editor.setFont(QFont("Consolas", 11))
-
-        ext = os.path.splitext(path)[1].lower()
-        if ext in ['.c', '.h', '.cpp', '.hpp']:
-            editor.highlighter = CCppHighlighter(editor.document())
-
-        editor.textChanged.connect(lambda: self.on_editor_changed(editor))
 
         file_name = os.path.basename(path)
+        ext = os.path.splitext(path)[1].lower()
+        if ext in ['.c', '.h', '.cpp', '.hpp', '.cc', '.cxx', '.hh', '.hxx', '.ipp']:
+            editor.highlighter = CCppHighlighter(editor.document())
+        elif file_name == "CMakeLists.txt" or ext == ".cmake":
+            editor.highlighter = CMakeHighlighter(editor.document())
+
+        editor.textChanged.connect(lambda: self.on_editor_changed(editor))
+        editor.sig_breakpoint_toggled.connect(self.on_editor_breakpoint_toggled)
+        editor.sig_jump_requested.connect(self.on_editor_jump_requested)
+
         self.tab_files[editor] = path
         index = self.tab_widget.addTab(editor, file_name)
         self.tab_widget.setCurrentIndex(index)
+        self.refresh_editor_breakpoint_markers(editor)
 
     def on_editor_changed(self, editor):
         index = self.tab_widget.indexOf(editor)
@@ -690,6 +1033,175 @@ class DebuggerWindow(QMainWindow):
 
     def append_log(self, html_text):
         self.txt_log.appendHtml(html_text)
+
+    def _norm_source_path(self, path):
+        if not path:
+            return ""
+        return os.path.normpath(str(path)).replace("\\", "/").lower()
+
+    def source_paths_match(self, left, right):
+        left_norm = self._norm_source_path(left)
+        right_norm = self._norm_source_path(right)
+        if not left_norm or not right_norm:
+            return False
+        return (
+            left_norm == right_norm
+            or left_norm.endswith("/" + right_norm)
+            or right_norm.endswith("/" + left_norm)
+        )
+
+    def resolve_source_path(self, file_path):
+        if not file_path or file_path == "unknown":
+            return ""
+
+        raw = os.path.normpath(str(file_path))
+        candidates = []
+        if os.path.isabs(raw):
+            candidates.append(raw)
+        if self.project_dir:
+            candidates.append(os.path.normpath(os.path.join(self.project_dir, raw)))
+            candidates.append(os.path.normpath(os.path.join(self.project_dir, os.path.basename(raw))))
+
+        for candidate in candidates:
+            if candidate and os.path.exists(candidate):
+                return candidate
+
+        if self.project_dir:
+            basename = os.path.basename(raw)
+            for candidate in glob.glob(os.path.join(self.project_dir, "**", basename), recursive=True):
+                if self.source_paths_match(candidate, raw):
+                    return os.path.normpath(candidate)
+
+        return raw
+
+    def open_source_location(self, file_path, line_num=0):
+        abs_path = self.resolve_source_path(file_path)
+        if not abs_path or not os.path.exists(abs_path):
+            self.append_log(f"<span style='color: #e06c75;'>[Error] Source file not found: {abs_path or file_path}</span><br>")
+            return False
+
+        self.open_file_in_tab(abs_path)
+        editor = self.tab_widget.currentWidget()
+        if isinstance(editor, QPlainTextEdit) and line_num and line_num > 0:
+            doc = editor.document()
+            block = doc.findBlockByLineNumber(int(line_num) - 1)
+            if block.isValid():
+                cursor = editor.textCursor()
+                cursor.setPosition(block.position())
+                editor.setTextCursor(cursor)
+                editor.centerCursor()
+        return True
+
+    def refresh_all_editor_breakpoint_markers(self):
+        for editor in list(self.tab_files.keys()):
+            self.refresh_editor_breakpoint_markers(editor)
+
+    def refresh_editor_breakpoint_markers(self, editor):
+        if not hasattr(editor, "set_breakpoint_markers"):
+            return
+
+        path = self.tab_files.get(editor, "")
+        markers = {}
+        for bp in self.iter_breakpoints():
+            source_file = bp.source_file
+            source_line = bp.source_line
+            if not source_file or not source_line:
+                source_file, source_line = self.resolve_breakpoint_location_by_addr(bp.clean_addr)
+            if source_file and source_line and self.source_paths_match(path, source_file):
+                markers[int(source_line)] = bool(bp.enabled)
+        editor.set_breakpoint_markers(markers)
+
+    def resolve_breakpoint_location_by_addr(self, addr):
+        if not self.elf_parser:
+            return "", 0
+        file_path, line_num = self.elf_parser.get_line_by_pc(int(addr) & ~1)
+        return file_path or "", int(line_num or 0)
+
+    def find_breakpoint_row_by_source(self, file_path, line_num):
+        line_num = int(line_num or 0)
+        if not file_path or line_num <= 0:
+            return -1
+
+        for row in range(self.tbl_breakpoints.rowCount()):
+            bp = self.get_breakpoint_from_row(row)
+            if not bp:
+                continue
+            source_file = bp.source_file
+            source_line = bp.source_line
+            if not source_file or not source_line:
+                source_file, source_line = self.resolve_breakpoint_location_by_addr(bp.clean_addr)
+            if int(source_line or 0) == line_num and self.source_paths_match(file_path, source_file):
+                return row
+        return -1
+
+    def find_breakpoint_row_by_addr(self, addr):
+        clean_addr = int(addr) & ~1
+        for row in range(self.tbl_breakpoints.rowCount()):
+            item = self.tbl_breakpoints.item(row, 1)
+            if item and item.data(Qt.ItemDataRole.UserRole) == clean_addr:
+                return row
+        return -1
+
+    def on_editor_breakpoint_toggled(self, editor, line_num):
+        source_file = self.tab_files.get(editor, "")
+        if not source_file:
+            return
+
+        existing_row = self.find_breakpoint_row_by_source(source_file, line_num)
+        if existing_row >= 0:
+            bp = self.get_breakpoint_from_row(existing_row)
+            if bp:
+                self.remove_breakpoint_row(bp.clean_addr)
+            return
+
+        if not self.elf_parser:
+            QMessageBox.warning(self, "Breakpoint Error", "Load an ELF file before setting source breakpoints.")
+            return
+
+        addr = self.elf_parser.get_addr_by_line(source_file, int(line_num))
+        if addr is None:
+            QMessageBox.warning(
+                self,
+                "Breakpoint Error",
+                f"No executable address was found for {os.path.basename(source_file)}:{line_num}."
+            )
+            return
+
+        label = f"{os.path.basename(source_file)}:{int(line_num)}"
+        self.add_breakpoint(addr, label, source_file=source_file, source_line=int(line_num))
+
+    def on_editor_jump_requested(self, editor, word):
+        word = (word or "").strip()
+        if not word:
+            return
+        if not self.jump_to_symbol(word):
+            self.statusBar().showMessage(f"Cannot find source location for '{word}'", 3000)
+
+    def jump_to_symbol(self, word):
+        if not word or not self.elf_parser:
+            return False
+
+        function = self.elf_parser.get_function(word)
+        if not function:
+            for candidate in self.elf_parser.functions:
+                name = candidate.get("name", "")
+                simple_name = name.split("(")[0].split("::")[-1]
+                if simple_name == word:
+                    function = candidate
+                    break
+
+        if function and function.get("file") and function.get("line"):
+            return self.open_source_location(function["file"], function["line"])
+
+        symbol = self.symbol_lookup.get(word)
+        if symbol:
+            if symbol.source_file and symbol.source_line:
+                return self.open_source_location(symbol.source_file, symbol.source_line)
+            source_file, source_line = self.resolve_breakpoint_location_by_addr(symbol.addr)
+            if source_file and source_line:
+                return self.open_source_location(source_file, source_line)
+
+        return False
 
     # ----------------- 编译与烧录流程 -----------------
     def start_build(self):
@@ -806,6 +1318,7 @@ class DebuggerWindow(QMainWindow):
             )
             self.tree_watch.load_global_types(self.elf_parser.structs_layout)
             self.refresh_breakpoint_symbol_refs()
+            self.refresh_all_editor_breakpoint_markers()
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to parse ELF symbols:\n{e}")
             self.current_firmware_path = None
@@ -873,6 +1386,7 @@ class DebuggerWindow(QMainWindow):
 
             self.btn_monitor.setText("▶ Start Monitor")
             self.btn_monitor.setObjectName("btn_monitor")
+            self.set_debug_controls_enabled(False)
             self.apply_theme()
             self.tree_watch.update_status("Stopped")
             
@@ -903,6 +1417,7 @@ class DebuggerWindow(QMainWindow):
 
             self.btn_monitor.setText("⏹ Stop Monitor")
             self.btn_monitor.setObjectName("btn_monitor_active")
+            self.set_debug_controls_enabled(True)
             self.apply_theme()
 
     def _cleanup_zombie(self, ref):
@@ -912,14 +1427,61 @@ class DebuggerWindow(QMainWindow):
     def on_monitor_error(self, error_msg):
         if self.engine and self.engine.isRunning(): self.toggle_monitor()
         QMessageBox.critical(self, "Connection Error", error_msg)
+        self.set_debug_controls_enabled(False)
+
+    def ensure_debug_engine(self):
+        if self.engine and self.engine.isRunning():
+            return True
+        QMessageBox.warning(self, "Warning", "Monitor must be running to control CPU state!")
+        return False
+
+    def set_debug_controls_enabled(self, enabled):
+        for btn in (
+            getattr(self, "btn_continue", None),
+            getattr(self, "btn_halt", None),
+            getattr(self, "btn_step_over", None),
+            getattr(self, "btn_step_into", None),
+            getattr(self, "btn_step_out", None),
+        ):
+            if btn is not None:
+                btn.setEnabled(bool(enabled))
+
+    def continue_run(self):
+        if not self.ensure_debug_engine():
+            return
+        self.engine.continue_run()
+        self.statusBar().showMessage("Sent Continue Command")
+
+    def halt_target(self):
+        if not self.ensure_debug_engine():
+            return
+        self.engine.halt_target()
+        self.statusBar().showMessage("Sent Halt Command")
+
+    def step_into(self):
+        if not self.ensure_debug_engine():
+            return
+        self.engine.step_into()
+        self.statusBar().showMessage("Sent Step Into Command")
+
+    def step_over(self):
+        if not self.ensure_debug_engine():
+            return
+        self.engine.step_over()
+        self.statusBar().showMessage("Sent Step Over Command")
+
+    def step_out(self):
+        if not self.ensure_debug_engine():
+            return
+        self.engine.step_out()
+        self.statusBar().showMessage("Sent Step Out Command")
 
     def toggle_halt(self):
-        if self.engine and self.engine.isRunning():
-            self.engine.toggle_halt()
-            # 延迟一下读取寄存器，确保 Halt 响应已处理
-            QTimer.singleShot(200, self.request_regs_and_stack)
-        else:
-            QMessageBox.warning(self, "Warning", "Monitor must be running to control CPU state!")
+        if not self.ensure_debug_engine():
+            return
+        self.engine.toggle_halt()
+        # 延迟一下读取寄存器，确保 Halt/Resume 响应已处理
+        QTimer.singleShot(200, self.request_regs_and_stack)
 
     def on_reset_click(self):
         if self.engine and self.engine.isRunning():
@@ -1091,23 +1653,36 @@ class DebuggerWindow(QMainWindow):
                         break
         return (addr & ~1, ctx) if addr is not None else (None, text)
 
-    def add_breakpoint(self, addr, context_name="", condition="", enabled=True, hit_count=0, save=True):
+    def add_breakpoint(self, addr, context_name="", condition="", enabled=True, hit_count=0,
+                       save=True, source_file="", source_line=0):
         addr = addr & ~1
         # 检查是否重复
         for row in range(self.tbl_breakpoints.rowCount()):
             existing_addr = self.tbl_breakpoints.item(row, 1).data(Qt.ItemDataRole.UserRole)
             if existing_addr == addr:
+                addr_item = self.tbl_breakpoints.item(row, 1)
+                if addr_item and source_file and source_line:
+                    addr_item.setData(Qt.ItemDataRole.UserRole + 2, source_file)
+                    addr_item.setData(Qt.ItemDataRole.UserRole + 3, int(source_line))
                 if condition:
                     cond_item = self.tbl_breakpoints.item(row, 3)
                     if cond_item:
                         cond_item.setText(condition)
                         self.on_breakpoint_item_changed(cond_item)
+                else:
+                    bp = self.get_breakpoint_from_row(row)
+                    if bp and self.engine and self.engine.isRunning():
+                        self.engine.update_breakpoint(bp)
+                self.refresh_all_editor_breakpoint_markers()
+                if save:
+                    self.save_project_settings()
                 return
 
         row = self.tbl_breakpoints.rowCount()
         self.tbl_breakpoints.insertRow(row)
 
-        bp = self.create_breakpoint(addr, context_name or "Manual", condition, enabled, hit_count)
+        bp = self.create_breakpoint(addr, context_name or "Manual", condition, enabled,
+                                    hit_count, source_file, source_line)
         self._bp_table_updating = True
 
         enabled_item = QTableWidgetItem("")
@@ -1120,6 +1695,8 @@ class DebuggerWindow(QMainWindow):
         addr_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
         addr_item.setData(Qt.ItemDataRole.UserRole, bp.clean_addr)
         addr_item.setData(Qt.ItemDataRole.UserRole + 1, bp)
+        addr_item.setData(Qt.ItemDataRole.UserRole + 2, bp.source_file)
+        addr_item.setData(Qt.ItemDataRole.UserRole + 3, bp.source_line)
         self.tbl_breakpoints.setItem(row, 1, addr_item)
 
         label_item = QTableWidgetItem(bp.label)
@@ -1144,10 +1721,12 @@ class DebuggerWindow(QMainWindow):
         if self.engine and self.engine.isRunning():
             self.engine.set_breakpoint(bp)
             self.statusBar().showMessage(f"Breakpoint set at 0x{bp.clean_addr:08X}")
+        self.refresh_all_editor_breakpoint_markers()
         if save:
             self.save_project_settings()
 
-    def create_breakpoint(self, addr, label="", condition="", enabled=True, hit_count=0):
+    def create_breakpoint(self, addr, label="", condition="", enabled=True, hit_count=0,
+                          source_file="", source_line=0):
         refs = self.collect_condition_symbol_refs(condition)
         return DebugBreakpoint(
             addr=addr & ~1,
@@ -1155,7 +1734,9 @@ class DebuggerWindow(QMainWindow):
             condition=condition.strip(),
             enabled=enabled,
             hit_count=hit_count,
-            symbol_refs=refs
+            symbol_refs=refs,
+            source_file=source_file or "",
+            source_line=int(source_line or 0)
         )
 
     def collect_condition_symbol_refs(self, condition):
@@ -1179,6 +1760,7 @@ class DebuggerWindow(QMainWindow):
 
     def refresh_breakpoint_symbol_refs(self):
         if self.tbl_breakpoints.rowCount() == 0:
+            self.refresh_all_editor_breakpoint_markers()
             return
         pending_updates = []
         self._bp_table_updating = True
@@ -1189,6 +1771,8 @@ class DebuggerWindow(QMainWindow):
                     continue
                 self.tbl_breakpoints.item(row, 0).setData(Qt.ItemDataRole.UserRole, bp)
                 self.tbl_breakpoints.item(row, 1).setData(Qt.ItemDataRole.UserRole + 1, bp)
+                self.tbl_breakpoints.item(row, 1).setData(Qt.ItemDataRole.UserRole + 2, bp.source_file)
+                self.tbl_breakpoints.item(row, 1).setData(Qt.ItemDataRole.UserRole + 3, bp.source_line)
                 pending_updates.append(bp)
         finally:
             self._bp_table_updating = False
@@ -1196,6 +1780,7 @@ class DebuggerWindow(QMainWindow):
         if self.engine and self.engine.isRunning():
             for bp in pending_updates:
                 self.engine.update_breakpoint(bp)
+        self.refresh_all_editor_breakpoint_markers()
 
     def get_breakpoint_from_row(self, row):
         if row < 0 or row >= self.tbl_breakpoints.rowCount():
@@ -1208,6 +1793,8 @@ class DebuggerWindow(QMainWindow):
         if not addr_item:
             return None
         addr = addr_item.data(Qt.ItemDataRole.UserRole)
+        source_file = addr_item.data(Qt.ItemDataRole.UserRole + 2) or ""
+        source_line = addr_item.data(Qt.ItemDataRole.UserRole + 3) or 0
         label = label_item.text().strip() if label_item else ""
         condition = cond_item.text().strip() if cond_item else ""
         enabled = enabled_item.checkState() == Qt.CheckState.Checked if enabled_item else True
@@ -1215,7 +1802,7 @@ class DebuggerWindow(QMainWindow):
             hit_count = int(hit_item.text()) if hit_item else 0
         except:
             hit_count = 0
-        return self.create_breakpoint(addr, label, condition, enabled, hit_count)
+        return self.create_breakpoint(addr, label, condition, enabled, hit_count, source_file, source_line)
 
     def on_breakpoint_item_changed(self, item):
         if self._bp_table_updating or not item:
@@ -1228,10 +1815,13 @@ class DebuggerWindow(QMainWindow):
         self._bp_table_updating = True
         self.tbl_breakpoints.item(row, 0).setData(Qt.ItemDataRole.UserRole, bp)
         self.tbl_breakpoints.item(row, 1).setData(Qt.ItemDataRole.UserRole + 1, bp)
+        self.tbl_breakpoints.item(row, 1).setData(Qt.ItemDataRole.UserRole + 2, bp.source_file)
+        self.tbl_breakpoints.item(row, 1).setData(Qt.ItemDataRole.UserRole + 3, bp.source_line)
         self._bp_table_updating = False
 
         if self.engine and self.engine.isRunning():
             self.engine.update_breakpoint(bp)
+        self.refresh_all_editor_breakpoint_markers()
         self.save_project_settings()
 
     def on_breakpoint_hit(self, payload):
@@ -1259,6 +1849,7 @@ class DebuggerWindow(QMainWindow):
         if self.engine and self.engine.isRunning():
             self.engine.remove_breakpoint(addr)
             self.statusBar().showMessage(f"Breakpoint cleared at 0x{addr:08X}")
+        self.refresh_all_editor_breakpoint_markers()
         self.save_project_settings()
 
     def iter_breakpoints(self):
@@ -1275,6 +1866,8 @@ class DebuggerWindow(QMainWindow):
                 "condition": bp.condition,
                 "enabled": bp.enabled,
                 "hit_count": bp.hit_count,
+                "source_file": bp.source_file,
+                "source_line": bp.source_line,
             }
             for bp in self.iter_breakpoints()
         ]
@@ -1292,9 +1885,12 @@ class DebuggerWindow(QMainWindow):
                     bool(item.get("enabled", True)),
                     int(item.get("hit_count", 0)),
                     save=False,
+                    source_file=item.get("source_file", ""),
+                    source_line=int(item.get("source_line", 0)),
                 )
             except:
                 pass
+        self.refresh_all_editor_breakpoint_markers()
 
     # ==========================================
     # 核心新特性：回溯机制 (Stack Backtrace)
@@ -1426,28 +2022,7 @@ class DebuggerWindow(QMainWindow):
         
         file_path, line_num = data
         if not file_path or file_path == "unknown": return
-
-        # 尝试拼装项目目录的绝对物理路径
-        abs_path = os.path.normpath(file_path)
-        if not os.path.isabs(abs_path) and self.project_dir:
-            abs_path = os.path.normpath(os.path.join(self.project_dir, file_path))
-
-        if not os.path.exists(abs_path):
-            self.append_log(f"<span style='color: #e06c75;'>[Error] Source file not found: {abs_path}</span><br>")
-            return
-
-        self.open_file_in_tab(abs_path)
-        
-        # 定位并高亮该代码行
-        editor = self.tab_widget.currentWidget()
-        if isinstance(editor, QPlainTextEdit) and line_num > 0:
-            doc = editor.document()
-            block = doc.findBlockByLineNumber(line_num - 1)
-            if block.isValid():
-                cursor = editor.textCursor()
-                cursor.setPosition(block.position())
-                editor.setTextCursor(cursor)
-                editor.centerCursor()
+        self.open_source_location(file_path, line_num)
 
     # ----------------- 配置与主题 -----------------
     def load_settings(self):
@@ -1470,6 +2045,10 @@ class DebuggerWindow(QMainWindow):
     def apply_theme(self):
         ThemeManager.apply_theme(self, self.is_dark_mode)
         self.tree_watch.viewport().update()
+        for i in range(self.tab_widget.count()):
+            editor = self.tab_widget.widget(i)
+            if hasattr(editor, "refresh_theme"):
+                editor.refresh_theme()
         if self.scope_process and self.scope_process.is_alive():
             self.scope_data_queue.put(('THEME', self.is_dark_mode))
 
