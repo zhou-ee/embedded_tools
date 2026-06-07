@@ -8,10 +8,10 @@ from PyQt6.QtWidgets import (
     QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
     QSpinBox, QLabel, QApplication, QSpacerItem, QSizePolicy, QCheckBox,
     QFileDialog, QMessageBox, QTableWidget, QTableWidgetItem,
-    QAbstractItemView, QHeaderView
+    QAbstractItemView, QHeaderView, QFrame, QSplitter, QGridLayout
 )
 from PyQt6.QtCore import Qt, QTimer, QRectF, pyqtSignal, QPointF, QThread
-from PyQt6.QtGui import QPainter, QPen, QColor, QPainterPath, QFont, QBrush
+from PyQt6.QtGui import QPainter, QPen, QColor, QPainterPath, QFont, QBrush, QFontMetrics
 
 # 将基础目录加入 sys.path 以防子进程找不到 ui 模块
 base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -74,6 +74,7 @@ class ScopeDataReceiver(QThread):
 
 class ModernScopeWidget(QWidget):
     sig_state_changed = pyqtSignal(bool, bool)
+    sig_cursor_changed = pyqtSignal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -109,10 +110,173 @@ class ModernScopeWidget(QWidget):
 
         self.is_dragging = False
         self.last_mouse_pos = QPointF()
+        self._hover_pos = None
+        self._hover_state = None
 
         self.render_timer = QTimer(self)
         self.render_timer.timeout.connect(self.update)
         self.render_timer.start(20)
+
+    def _plot_rect(self):
+        return QRectF(
+            self.margin_left,
+            self.margin_top,
+            max(0, self.width() - self.margin_left - self.margin_right),
+            max(0, self.height() - self.margin_top - self.margin_bottom),
+        )
+
+    def _clamp(self, value, low, high):
+        return max(low, min(value, high))
+
+    def _format_timestamp(self, ts):
+        try:
+            return datetime.fromtimestamp(float(ts)).strftime("%H:%M:%S.%f")[:-3]
+        except Exception:
+            return "-"
+
+    def _build_view_state(self):
+        w = self.width()
+        h = self.height()
+        plot_w = w - self.margin_left - self.margin_right
+        plot_h = h - self.margin_top - self.margin_bottom
+        if plot_w <= 0 or plot_h <= 0:
+            return None
+
+        total_pts = len(self.timestamps)
+        if total_pts < 1:
+            return None
+
+        if self.follow_latest:
+            self.exact_view_offset = 0.0
+
+        max_offset = float(total_pts) + self.view_width_pts
+        min_offset = -self.view_width_pts
+        self.exact_view_offset = self._clamp(self.exact_view_offset, min_offset, max_offset)
+
+        end_idx_float = float(total_pts) - self.exact_view_offset
+        start_idx_float = end_idx_float - self.view_width_pts
+
+        start_idx = max(0, int(math.floor(start_idx_float)))
+        end_idx = max(0, min(total_pts, int(math.ceil(end_idx_float))))
+        if start_idx > end_idx:
+            start_idx = end_idx
+
+        visible_data = {}
+        all_vis_vals = []
+        for addr, dq in self.curves.items():
+            full_list = list(dq)
+            sliced = full_list[start_idx:end_idx]
+            visible_data[addr] = sliced
+            all_vis_vals.extend(v for v in sliced if not math.isnan(v))
+
+        if self.auto_range:
+            if not all_vis_vals:
+                v_min, v_max = 0.0, 100.0
+            else:
+                v_min, v_max = min(all_vis_vals), max(all_vis_vals)
+                if v_min == v_max:
+                    v_min -= 1.0
+                    v_max += 1.0
+                else:
+                    pad = (v_max - v_min) * 0.1
+                    v_min -= pad
+                    v_max += pad
+            self.manual_y_min, self.manual_y_max = v_min, v_max
+        else:
+            v_min, v_max = self.manual_y_min, self.manual_y_max
+
+        range_y = v_max - v_min
+        if range_y < 1e-9:
+            range_y = 1.0
+
+        if total_pts >= 2:
+            dt = self.timestamps[-1] - self.timestamps[0]
+            avg_rate = total_pts / dt if dt > 0 else 50.0
+        else:
+            avg_rate = 50.0
+
+        return {
+            "w": w,
+            "h": h,
+            "plot_w": plot_w,
+            "plot_h": plot_h,
+            "total_pts": total_pts,
+            "start_idx_float": start_idx_float,
+            "end_idx_float": end_idx_float,
+            "start_idx": start_idx,
+            "end_idx": end_idx,
+            "visible_data": visible_data,
+            "v_min": v_min,
+            "v_max": v_max,
+            "range_y": range_y,
+            "scale_y": plot_h / range_y,
+            "avg_rate": avg_rate,
+            "time_start": (start_idx_float - total_pts) / avg_rate,
+            "time_end": (end_idx_float - total_pts) / avg_rate,
+            "step_x": plot_w / self.view_width_pts if self.view_width_pts > 0 else 1.0,
+        }
+
+    def _build_hover_state(self, view, pos):
+        if view is None or pos is None:
+            return None
+
+        plot_rect = self._plot_rect()
+        if not plot_rect.contains(pos):
+            return None
+
+        rel_x = pos.x() - self.margin_left
+        sample_idx_float = view["start_idx_float"] + (
+            (rel_x / max(1.0, view["plot_w"])) * self.view_width_pts
+        )
+        sample_idx = int(round(sample_idx_float))
+        sample_idx = self._clamp(sample_idx, 0, view["total_pts"] - 1)
+
+        ts = self.timestamps[sample_idx]
+        sample_x = self.margin_left + (
+            (sample_idx - view["start_idx_float"]) * view["step_x"]
+        )
+
+        series = []
+        for addr in view["visible_data"].keys():
+            curve = self.curves.get(addr)
+            value = float("nan")
+            if curve is not None and sample_idx < len(curve):
+                try:
+                    value = float(curve[sample_idx])
+                except Exception:
+                    value = float("nan")
+
+            info = self.symbols_info.get(addr, {})
+            name = info.get("name", f"0x{addr:X}")
+            color = QColor(self.color_map.get(addr, QColor("#ffffff")))
+            series.append({
+                "addr": addr,
+                "name": name,
+                "value": value,
+                "color": color,
+            })
+
+        return {
+            "index": sample_idx,
+            "timestamp": ts,
+            "time_text": self._format_timestamp(ts),
+            "delta_text": f"+{float(ts - self.timestamps[0]):.6f}s" if self.timestamps else "",
+            "cursor_pos": QPointF(pos),
+            "sample_x": sample_x,
+            "sample_y": pos.y(),
+            "series": series,
+        }
+
+    def _emit_hover_state(self):
+        view = self._build_view_state()
+        self._hover_state = self._build_hover_state(view, self._hover_pos)
+        self.sig_cursor_changed.emit(self._hover_state)
+
+    def _clear_hover_state(self):
+        self._hover_pos = None
+        self._hover_state = None
+        self.sig_cursor_changed.emit(None)
+        self.update()
 
     def update_symbols(self, sym_dict):
         normalized = {}
@@ -169,6 +333,9 @@ class ModernScopeWidget(QWidget):
         if not self.follow_latest:
             self.exact_view_offset += new_count
 
+        if self._hover_pos is not None and not self.is_dragging:
+            self._emit_hover_state()
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.is_dragging = True
@@ -207,11 +374,22 @@ class ModernScopeWidget(QWidget):
                 self.manual_y_min += delta_val
 
             self.last_mouse_pos = event.position()
+            self._hover_pos = None
+            self._hover_state = None
+        else:
+            self._hover_pos = event.position()
+            self._emit_hover_state()
+            if self._plot_rect().contains(event.position()):
+                self.setCursor(Qt.CursorShape.CrossCursor)
+            else:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.is_dragging = False
-            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self._hover_pos = event.position()
+            self._emit_hover_state()
+            self.setCursor(Qt.CursorShape.CrossCursor)
 
     def wheelEvent(self, event):
         delta = event.angleDelta().y()
@@ -230,13 +408,21 @@ class ModernScopeWidget(QWidget):
             self.manual_y_min = center_y - (new_range / 2.0)
             self.manual_y_max = center_y + (new_range / 2.0)
             self.sig_state_changed.emit(self.follow_latest, self.auto_range)
+        if self._hover_pos is not None and not self.is_dragging:
+            self._emit_hover_state()
 
     def mouseDoubleClickEvent(self, event):
         self.auto_range = True
         self.follow_latest = True
         self.exact_view_offset = 0.0
         self.sig_state_changed.emit(self.follow_latest, self.auto_range)
+        if self._hover_pos is not None:
+            self._emit_hover_state()
         self.update()
+
+    def leaveEvent(self, event):
+        self._clear_hover_state()
+        self.setCursor(Qt.CursorShape.ArrowCursor)
 
     def _format_value(self, val):
         if val == 0: return "0"
@@ -489,6 +675,255 @@ class ModernScopeWidget(QWidget):
         finally:
             painter.end()
 
+    # Newer paint path overrides the legacy implementation above.
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+
+            app = QApplication.instance()
+            is_dark = bool(app.property("is_dark_mode")) if app else True
+
+            bg_color = QColor("#181a1f") if is_dark else QColor("#f7f8fb")
+            major_grid = QColor(255, 255, 255, 20) if is_dark else QColor("#dbe2ee")
+            minor_grid = QColor(255, 255, 255, 10) if is_dark else QColor("#edf1f7")
+            axis_color = QColor("#626a78") if is_dark else QColor("#9aa4b2")
+            text_color = QColor("#c0c7d2") if is_dark else QColor("#4b5565")
+
+            painter.fillRect(self.rect(), bg_color)
+
+            view = self._build_view_state()
+            if view is None:
+                painter.setPen(text_color)
+                painter.setFont(QFont("Segoe UI", 11))
+                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No scope data")
+                return
+
+            w = view["w"]
+            h = view["h"]
+            plot_w = view["plot_w"]
+            plot_h = view["plot_h"]
+            v_min = view["v_min"]
+            v_max = view["v_max"]
+            scale_y = view["scale_y"]
+            start_idx = view["start_idx"]
+            start_idx_float = view["start_idx_float"]
+            visible_data = view["visible_data"]
+
+            painter.setFont(QFont("Consolas", 8))
+
+            h_divs = 8
+            for i in range(h_divs + 1):
+                y_pos = self.margin_top + (i * plot_h / h_divs)
+                val = v_max - (i * view["range_y"] / h_divs)
+                painter.setPen(QPen(major_grid if i in (0, h_divs) else minor_grid, 1))
+                painter.drawLine(self.margin_left, int(y_pos), w - self.margin_right, int(y_pos))
+                painter.setPen(text_color)
+                painter.drawText(
+                    QRectF(0, y_pos - 10, self.margin_left - 8, 20),
+                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                    self._format_value(val),
+                )
+
+            v_divs = 10
+            time_span = view["time_end"] - view["time_start"]
+            for i in range(v_divs + 1):
+                x_pos = self.margin_left + (i * plot_w / v_divs)
+                painter.setPen(QPen(major_grid if i in (0, v_divs) else minor_grid, 1))
+                painter.drawLine(int(x_pos), self.margin_top, int(x_pos), h - self.margin_bottom)
+                t_val = view["time_start"] + i * (time_span / v_divs)
+                painter.setPen(text_color)
+                painter.drawText(
+                    QRectF(x_pos - 34, h - self.margin_bottom + 4, 68, 18),
+                    Qt.AlignmentFlag.AlignCenter,
+                    f"{t_val:+.2f}s",
+                )
+
+            if v_min <= 0.0 <= v_max:
+                zero_y = self.margin_top + plot_h - ((0.0 - v_min) * scale_y)
+                painter.setPen(QPen(QColor(120, 130, 150, 120) if is_dark else QColor("#cfd7e4"), 1))
+                painter.drawLine(self.margin_left, int(zero_y), w - self.margin_right, int(zero_y))
+
+            painter.setPen(QPen(axis_color, 1.2))
+            painter.drawLine(self.margin_left, self.margin_top, self.margin_left, h - self.margin_bottom)
+            painter.drawLine(self.margin_left, h - self.margin_bottom, w - self.margin_right, h - self.margin_bottom)
+
+            painter.save()
+            painter.setClipRect(self.margin_left, self.margin_top, plot_w, plot_h)
+            step_x = view["step_x"]
+
+            for addr, data in visible_data.items():
+                data_len = len(data)
+                if data_len < 2:
+                    continue
+
+                raw_color = self.color_map.get(addr, QColor("#ffffff"))
+                base_color = QColor(raw_color)
+                if not is_dark:
+                    base_color = base_color.darker(135)
+
+                path = QPainterPath()
+                first_pt = True
+                step = max(1, int(data_len / max(1.0, plot_w * 1.7)))
+
+                if step <= 1:
+                    for i, val in enumerate(data):
+                        if math.isnan(val):
+                            first_pt = True
+                            continue
+                        global_idx = start_idx + i
+                        x = self.margin_left + ((global_idx - start_idx_float) * step_x)
+                        y_calc = self.margin_top + plot_h - ((val - v_min) * scale_y)
+                        y = int(max(-5000, min(plot_h + 5000, y_calc))) if math.isfinite(y_calc) else 0
+                        if first_pt:
+                            path.moveTo(x, y)
+                            first_pt = False
+                        else:
+                            path.lineTo(x, y)
+                else:
+                    for i in range(0, data_len, step):
+                        block = data[i:i + step]
+                        valid_block = [v for v in block if not math.isnan(v)]
+                        if not valid_block:
+                            first_pt = True
+                            continue
+
+                        b_min, b_max = min(valid_block), max(valid_block)
+                        global_idx = start_idx + i + (step / 2.0)
+                        x = self.margin_left + ((global_idx - start_idx_float) * step_x)
+                        y1_calc = self.margin_top + plot_h - ((b_min - v_min) * scale_y)
+                        y2_calc = self.margin_top + plot_h - ((b_max - v_min) * scale_y)
+                        y1 = int(max(-5000, min(plot_h + 5000, y1_calc))) if math.isfinite(y1_calc) else 0
+                        y2 = int(max(-5000, min(plot_h + 5000, y2_calc))) if math.isfinite(y2_calc) else 0
+                        if first_pt:
+                            path.moveTo(x, y1)
+                            path.lineTo(x, y2)
+                            first_pt = False
+                        else:
+                            path.lineTo(x, y1)
+                            path.lineTo(x, y2)
+
+                if is_dark and step <= 2:
+                    glow_color = QColor(base_color)
+                    glow_color.setAlpha(40)
+                    painter.setPen(QPen(glow_color, 3.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                    painter.drawPath(path)
+
+                painter.setPen(QPen(base_color, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                painter.drawPath(path)
+
+            painter.restore()
+
+            status_text = [
+                "Follow Latest" if self.follow_latest else "Manual Pan (X)",
+                "Auto Range" if self.auto_range else "Manual Zoom (Y)",
+            ]
+            status_bg = QColor(0, 0, 0, 110) if is_dark else QColor(255, 255, 255, 210)
+            status_border = QColor(255, 255, 255, 28) if is_dark else QColor("#c9d2e3")
+            status_rect = QRectF(self.margin_left + plot_w - 220, self.margin_top - 2, 210, 20)
+            painter.setPen(QPen(status_border, 1))
+            painter.setBrush(status_bg)
+            painter.drawRoundedRect(status_rect, 6, 6)
+            painter.setPen(QColor("#ffcb6b") if not (self.auto_range and self.follow_latest) else text_color)
+            painter.drawText(
+                status_rect.adjusted(8, 0, -8, 0),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                " | ".join(status_text),
+            )
+
+            hover_state = self._hover_state
+            if hover_state is None and self._hover_pos is not None and not self.is_dragging:
+                hover_state = self._build_hover_state(view, self._hover_pos)
+            if hover_state is not None:
+                self._draw_hover_overlay(painter, view, hover_state, is_dark)
+
+        finally:
+            painter.end()
+
+    def _draw_hover_overlay(self, painter, view, hover_state, is_dark):
+        pos = hover_state.get("cursor_pos")
+        if pos is None:
+            return
+
+        plot_left = self.margin_left
+        plot_top = self.margin_top
+        plot_right = self.margin_left + view["plot_w"]
+        plot_bottom = self.margin_top + view["plot_h"]
+        cursor_x = self._clamp(pos.x(), plot_left, plot_right)
+        cursor_y = self._clamp(pos.y(), plot_top, plot_bottom)
+
+        cross_color = QColor(170, 180, 195, 150) if is_dark else QColor(100, 112, 128, 165)
+        painter.setPen(QPen(cross_color, 1))
+        painter.drawLine(int(cursor_x), plot_top, int(cursor_x), plot_bottom)
+        painter.drawLine(plot_left, int(cursor_y), plot_right, int(cursor_y))
+
+        painter.save()
+        painter.setClipRect(plot_left, plot_top, view["plot_w"], view["plot_h"])
+        for item in hover_state.get("series", []):
+            value = item.get("value", float("nan"))
+            if not math.isfinite(value):
+                continue
+            sample_y = plot_top + view["plot_h"] - ((value - view["v_min"]) * view["scale_y"])
+            if not math.isfinite(sample_y):
+                continue
+            color = QColor(item.get("color", QColor("#ffffff")))
+            painter.setPen(QPen(color, 1.2))
+            painter.setBrush(QBrush(color))
+            painter.drawEllipse(QPointF(hover_state.get("sample_x", cursor_x), sample_y), 3.0, 3.0)
+        painter.restore()
+
+        font = QFont("Segoe UI", 9)
+        font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(font)
+        fm = QFontMetrics(font)
+
+        lines = [
+            f"Time: {hover_state.get('time_text', '-')}",
+            f"Delta: {hover_state.get('delta_text', '-')}",
+        ]
+        series = hover_state.get("series", [])
+        for item in series:
+            value = item.get("value", float("nan"))
+            text = f"{item.get('name', '')}: {self._format_value(value) if math.isfinite(value) else 'NaN'}"
+            lines.append(text)
+
+        widths = [fm.horizontalAdvance(line) for line in lines] if lines else [120]
+        box_w = min(max(widths) + 26, 320)
+        line_h = fm.height() + 4
+        box_h = max(44, 18 + len(lines) * line_h)
+
+        anchor_x = cursor_x + 18
+        anchor_y = cursor_y + 18
+        if anchor_x + box_w > plot_right:
+            anchor_x = cursor_x - box_w - 18
+        if anchor_y + box_h > plot_bottom:
+            anchor_y = cursor_y - box_h - 18
+        anchor_x = self._clamp(anchor_x, plot_left + 6, plot_right - box_w - 6)
+        anchor_y = self._clamp(anchor_y, plot_top + 6, plot_bottom - box_h - 6)
+
+        box_rect = QRectF(anchor_x, anchor_y, box_w, box_h)
+        bg = QColor(20, 22, 28, 230) if is_dark else QColor(255, 255, 255, 235)
+        border = QColor(255, 255, 255, 34) if is_dark else QColor("#c9d2e3")
+        painter.setPen(QPen(border, 1))
+        painter.setBrush(bg)
+        painter.drawRoundedRect(box_rect, 8, 8)
+
+        x = anchor_x + 10
+        y = anchor_y + 8
+        for idx, line in enumerate(lines):
+            if idx < 2:
+                painter.setPen(QColor("#d7dce4") if is_dark else QColor("#4b5565"))
+            else:
+                item = series[idx - 2]
+                painter.setPen(item.get("color", QColor("#ffffff")))
+            painter.drawText(
+                QRectF(x, y, box_w - 20, line_h),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                line,
+            )
+            y += line_h
+
 
 class ScopeWindow(QMainWindow):
     def __init__(self, data_q, cmd_q, init_dark):
@@ -553,23 +988,67 @@ class ScopeWindow(QMainWindow):
 
         layout.addLayout(tool_layout)
 
-        self.scope = ModernScopeWidget()
-        layout.addWidget(self.scope, 1)
-        self.scope.sig_state_changed.connect(self.on_scope_state_changed)
+        self._cursor_values = {}
+        self._cursor_time_text = "-"
+        self._cursor_delta_text = "-"
 
-        symbol_header = QHBoxLayout()
-        symbol_header.setContentsMargins(0, 0, 0, 0)
+        self.scope_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.scope_splitter.setObjectName("ScopeSplitter")
+        self.scope_splitter.setChildrenCollapsible(False)
+        self.scope_splitter.setHandleWidth(8)
+        layout.addWidget(self.scope_splitter, 1)
+
+        plot_frame = QFrame()
+        plot_frame.setObjectName("ScopePlotPane")
+        plot_layout = QVBoxLayout(plot_frame)
+        plot_layout.setContentsMargins(0, 0, 0, 0)
+        plot_layout.setSpacing(0)
+
+        self.scope = ModernScopeWidget()
+        self.scope.setObjectName("ScopePlot")
+        self.scope.sig_state_changed.connect(self.on_scope_state_changed)
+        self.scope.sig_cursor_changed.connect(self.on_cursor_changed)
+        plot_layout.addWidget(self.scope, 1)
+        self.scope_splitter.addWidget(plot_frame)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("ScopeSidebar")
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(8, 8, 8, 8)
+        sidebar_layout.setSpacing(8)
+
+        inspector = QFrame()
+        inspector.setObjectName("ScopeInspector")
+        inspector_layout = QVBoxLayout(inspector)
+        inspector_layout.setContentsMargins(10, 10, 10, 10)
+        inspector_layout.setSpacing(6)
+
+        inspector_title = QLabel("Cursor")
+        inspector_title.setObjectName("ScopeInspectorTitle")
+        inspector_layout.addWidget(inspector_title)
+
+        self.lbl_cursor_time = QLabel("-")
+        self.lbl_cursor_time.setObjectName("ScopeInspectorValue")
+        self.lbl_cursor_delta = QLabel("-")
+        self.lbl_cursor_delta.setObjectName("ScopeInspectorSecondary")
+        inspector_layout.addWidget(self.lbl_cursor_time)
+        inspector_layout.addWidget(self.lbl_cursor_delta)
+        sidebar_layout.addWidget(inspector)
+
+        symbols_header = QHBoxLayout()
+        symbols_header.setContentsMargins(0, 0, 0, 0)
         self.lbl_symbols = QLabel("Scope Variables")
         self.lbl_symbols.setObjectName("ScopeSectionLabel")
         self.btn_clear_symbols = QPushButton("Clear All")
         self.btn_clear_symbols.clicked.connect(self.request_clear_symbols)
-        symbol_header.addWidget(self.lbl_symbols)
-        symbol_header.addStretch()
-        symbol_header.addWidget(self.btn_clear_symbols)
-        layout.addLayout(symbol_header)
+        symbols_header.addWidget(self.lbl_symbols)
+        symbols_header.addStretch()
+        symbols_header.addWidget(self.btn_clear_symbols)
+        sidebar_layout.addLayout(symbols_header)
 
-        self.tbl_symbols = QTableWidget(0, 5)
-        self.tbl_symbols.setHorizontalHeaderLabels(["Name", "Type", "Address", "Last", ""])
+        self.tbl_symbols = QTableWidget(0, 6)
+        self.tbl_symbols.setObjectName("ScopeSignalsTable")
+        self.tbl_symbols.setHorizontalHeaderLabels(["Name", "Type", "Address", "Last", "Cursor", ""])
         self.tbl_symbols.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tbl_symbols.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tbl_symbols.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -577,14 +1056,18 @@ class ScopeWindow(QMainWindow):
         self.tbl_symbols.setAlternatingRowColors(True)
         self.tbl_symbols.setShowGrid(False)
         self.tbl_symbols.setMinimumHeight(110)
-        self.tbl_symbols.setMaximumHeight(170)
         header = self.tbl_symbols.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self.tbl_symbols)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        sidebar_layout.addWidget(self.tbl_symbols, 1)
+        self.scope_splitter.addWidget(sidebar)
+        self.scope_splitter.setStretchFactor(0, 4)
+        self.scope_splitter.setStretchFactor(1, 1)
+        self.scope_splitter.setSizes([820, 300])
 
         self.receiver = ScopeDataReceiver(data_q)
         self.receiver.sig_batch.connect(self.on_data_batch)
@@ -605,6 +1088,24 @@ class ScopeWindow(QMainWindow):
         self.scope.update_symbols(sym_dict)
         self.refresh_symbol_table()
 
+    def on_cursor_changed(self, hover_state):
+        if not hover_state:
+            self._cursor_values = {}
+            self._cursor_time_text = "-"
+            self._cursor_delta_text = "-"
+        else:
+            self._cursor_values = {
+                int(item.get("addr")): item.get("value")
+                for item in hover_state.get("series", [])
+                if item.get("addr") is not None
+            }
+            self._cursor_time_text = hover_state.get("time_text", "-")
+            self._cursor_delta_text = hover_state.get("delta_text", "-")
+
+        self.lbl_cursor_time.setText(self._cursor_time_text)
+        self.lbl_cursor_delta.setText(self._cursor_delta_text)
+        self.refresh_symbol_values()
+
     def _table_item(self, text, addr=None, align=None):
         item = QTableWidgetItem(text)
         if addr is not None:
@@ -612,6 +1113,20 @@ class ScopeWindow(QMainWindow):
         if align is not None:
             item.setTextAlignment(align)
         return item
+
+    def _format_display_value(self, value, empty="-"):
+        if value is None:
+            return empty
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return str(value)
+
+        if math.isnan(value):
+            return "NaN"
+        if math.isinf(value):
+            return "Inf" if value > 0 else "-Inf"
+        return self.scope._format_value(value)
 
     def refresh_symbol_table(self):
         symbols = self.scope.symbols_info
@@ -638,11 +1153,15 @@ class ScopeWindow(QMainWindow):
                 row, 3,
                 self._table_item(self._format_latest_value(addr), addr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             )
+            self.tbl_symbols.setItem(
+                row, 4,
+                self._table_item(self._format_cursor_value(addr), addr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            )
 
             btn_remove = QPushButton("Remove")
             btn_remove.setObjectName("ScopeRemoveButton")
             btn_remove.clicked.connect(lambda checked=False, a=addr: self.request_remove_symbol(a))
-            self.tbl_symbols.setCellWidget(row, 4, btn_remove)
+            self.tbl_symbols.setCellWidget(row, 5, btn_remove)
             self.tbl_symbols.setRowHeight(row, 28)
 
         self.btn_clear_symbols.setEnabled(bool(symbols))
@@ -651,23 +1170,21 @@ class ScopeWindow(QMainWindow):
         for row in range(self.tbl_symbols.rowCount()):
             item = self.tbl_symbols.item(row, 0)
             value_item = self.tbl_symbols.item(row, 3)
-            if not item or not value_item:
+            cursor_item = self.tbl_symbols.item(row, 4)
+            if not item or not value_item or not cursor_item:
                 continue
             addr = item.data(Qt.ItemDataRole.UserRole)
             if addr is None:
                 continue
-            value_item.setText(self._format_latest_value(int(addr)))
+            addr = int(addr)
+            value_item.setText(self._format_latest_value(addr))
+            cursor_item.setText(self._format_cursor_value(addr))
 
     def _format_latest_value(self, addr):
-        value = self.scope.latest_values.get(addr)
-        if value is None:
-            return "-"
-        try:
-            if math.isnan(value):
-                return "NaN"
-            return self.scope._format_value(float(value))
-        except (TypeError, ValueError):
-            return str(value)
+        return self._format_display_value(self.scope.latest_values.get(addr))
+
+    def _format_cursor_value(self, addr):
+        return self._format_display_value(self._cursor_values.get(addr))
 
     def request_remove_symbol(self, addr):
         self.cmd_q.put(('REMOVE_SYMBOL', int(addr)))
@@ -728,6 +1245,7 @@ class ScopeWindow(QMainWindow):
         self.scope.latest_values.clear()
         self.scope.exact_view_offset = 0.0
         self.scope.update()
+        self.on_cursor_changed(None)
         self.refresh_symbol_values()
 
     def export_csv(self):

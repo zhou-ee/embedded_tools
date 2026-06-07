@@ -200,6 +200,67 @@ QHeaderView::section {
     padding: 5px 7px;
     font-weight: 600;
 }
+QFrame#ScopePlotPane {
+    background-color: #181a1f;
+    border: 1px solid #2c313a;
+}
+QFrame#ScopeSidebar {
+    background-color: #1f2329;
+    border: 1px solid #2c313a;
+}
+QFrame#ScopeInspector {
+    background-color: #21252b;
+    border: 1px solid #3a3f4b;
+    border-radius: 6px;
+}
+QLabel#ScopeInspectorTitle {
+    color: #9da5b4;
+    font-weight: 600;
+    letter-spacing: 0;
+}
+QLabel#ScopeInspectorValue {
+    color: #d7dae0;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+    font-size: 11pt;
+    font-weight: 600;
+}
+QLabel#ScopeInspectorSecondary {
+    color: #8b93a1;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+    font-size: 9pt;
+}
+QTableWidget#ScopeSignalsTable {
+    background-color: #21252b;
+    alternate-background-color: #252a32;
+    border: 1px solid #3a3f4b;
+    color: #abb2bf;
+    gridline-color: #333946;
+}
+QTableWidget#ScopeSignalsTable::item {
+    padding: 3px 6px;
+}
+QTableWidget#ScopeSignalsTable::item:selected {
+    background-color: #353b45;
+    color: #d7dae0;
+}
+QTableWidget#ScopeSignalsTable QHeaderView::section {
+    background-color: #20242a;
+    color: #9da5b4;
+    border: none;
+    border-right: 1px solid #3a3f4b;
+    border-bottom: 1px solid #3a3f4b;
+    padding: 4px 6px;
+    font-weight: 600;
+}
+QSplitter#ScopeSplitter::handle {
+    background-color: #343a45;
+}
+QSplitter#ScopeSplitter::handle:horizontal {
+    width: 8px;
+}
+QSplitter#ScopeSplitter::handle:hover {
+    background-color: #528bff;
+}
 QLabel#ScopeSectionLabel {
     color: #d7dae0;
     font-weight: 600;
@@ -351,6 +412,66 @@ QHeaderView::section {
     border-bottom: 1px solid #d8dde8;
     padding: 5px 7px;
     font-weight: 600;
+}
+QFrame#ScopePlotPane {
+    background-color: #f7f8fb;
+    border: 1px solid #d8dde8;
+}
+QFrame#ScopeSidebar {
+    background-color: #eef1f6;
+    border: 1px solid #d8dde8;
+}
+QFrame#ScopeInspector {
+    background-color: #ffffff;
+    border: 1px solid #d8dde8;
+    border-radius: 6px;
+}
+QLabel#ScopeInspectorTitle {
+    color: #6b7280;
+    font-weight: 600;
+}
+QLabel#ScopeInspectorValue {
+    color: #111827;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+    font-size: 11pt;
+    font-weight: 600;
+}
+QLabel#ScopeInspectorSecondary {
+    color: #6b7280;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+    font-size: 9pt;
+}
+QTableWidget#ScopeSignalsTable {
+    background-color: #ffffff;
+    alternate-background-color: #f7f9fc;
+    border: 1px solid #d8dde8;
+    color: #2b2f36;
+    gridline-color: #e5e9f0;
+}
+QTableWidget#ScopeSignalsTable::item {
+    padding: 3px 6px;
+}
+QTableWidget#ScopeSignalsTable::item:selected {
+    background-color: #dbe8ff;
+    color: #2b2f36;
+}
+QTableWidget#ScopeSignalsTable QHeaderView::section {
+    background-color: #eef1f6;
+    color: #4b5565;
+    border: none;
+    border-right: 1px solid #d8dde8;
+    border-bottom: 1px solid #d8dde8;
+    padding: 4px 6px;
+    font-weight: 600;
+}
+QSplitter#ScopeSplitter::handle {
+    background-color: #d8dde8;
+}
+QSplitter#ScopeSplitter::handle:horizontal {
+    width: 8px;
+}
+QSplitter#ScopeSplitter::handle:hover {
+    background-color: #477be8;
 }
 QLabel#ScopeSectionLabel {
     color: #111827;

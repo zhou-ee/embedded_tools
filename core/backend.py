@@ -77,6 +77,8 @@ class OpenOCDClient:
 class PyOCDBackend:
     def __init__(self, target_type=None):
         self.target_type = target_type if (target_type and target_type.strip()) else None
+        self.resolved_target_type = ""
+        self.last_error = ""
         self.session = None
         self.target = None
 
@@ -114,16 +116,19 @@ class PyOCDBackend:
         if self.session and self.session.is_open:
             return True
         try:
+            self.last_error = ""
             self.session = ConnectHelper.session_with_chosen_probe(
                 target_override=self.target_type,
                 options={"connect_mode": mode, "resume_on_disconnect": False, "frequency": 4000000}
             )
             self.session.open()
             self.target = self.session.target
+            self.resolved_target_type = self.get_target_name()
             if mode == "attach" and self.target.is_halted():
                 self.target.resume()
             return True
         except Exception as e:
+            self.last_error = str(e)
             self.close()
             return False
 
@@ -133,6 +138,30 @@ class PyOCDBackend:
             except: pass
         self.session = None
         self.target = None
+        self.resolved_target_type = ""
+
+    def get_target_name(self):
+        if self.session is not None:
+            board = getattr(self.session, "board", None)
+            if board is not None:
+                board_target = getattr(board, "target_type", "") or ""
+                if str(board_target).strip():
+                    return str(board_target).strip()
+
+        if self.target is not None:
+            target_type = getattr(self.target, "target_type", "") or ""
+            if str(target_type).strip():
+                return str(target_type).strip()
+
+            part_number = getattr(self.target, "part_number", "") or ""
+            if str(part_number).strip():
+                return str(part_number).strip()
+
+            name = getattr(self.target, "name", "") or ""
+            if str(name).strip():
+                return str(name).strip()
+
+        return self.target_type or "cortex_m"
 
     def is_connected(self):
         return self.session is not None and self.session.is_open
@@ -211,6 +240,7 @@ class PyOCDBackend:
         if not self.target: return
         try:
             self.target.set_breakpoint(addr & ~1)
+            self._flush_pyocd_breakpoints()
         except Exception as e:
             print(f"PyOCD set_breakpoint failed: {e}")
 
@@ -218,6 +248,7 @@ class PyOCDBackend:
         if not self.target: return
         try:
             self.target.remove_breakpoint(addr & ~1)
+            self._flush_pyocd_breakpoints()
         except Exception as e:
             print(f"PyOCD remove_breakpoint failed: {e}")
 
@@ -228,6 +259,28 @@ class PyOCDBackend:
             return self.target.read_core_register(name.lower())
         except Exception:
             return 0
+
+    def _flush_pyocd_breakpoints(self):
+        if not self.target:
+            return
+
+        core = None
+        try:
+            core = self.target.selected_core_or_raise
+        except Exception:
+            core = getattr(self.target, "selected_core", None)
+
+        try:
+            bp_manager = getattr(core, "bp_manager", None) if core is not None else None
+            if bp_manager is not None:
+                bp_manager.flush()
+        except Exception as e:
+            print(f"PyOCD breakpoint flush failed: {e}")
+
+        try:
+            self.target.flush()
+        except Exception as e:
+            print(f"PyOCD target flush failed: {e}")
 
 
 # ==========================================

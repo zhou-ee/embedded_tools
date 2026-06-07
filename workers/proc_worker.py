@@ -286,7 +286,13 @@ class MonitorProcess(multiprocessing.Process):
             try:
                 if self.backend.connect(mode="attach"):
                     display_name = self.backend_config.get("backend", "Unknown").upper()
-                    self.result_queue.put(('STATUS', f"Connected ({display_name})"))
+                    resolved_target = ""
+                    if hasattr(self.backend, "get_target_name"):
+                        resolved_target = str(self.backend.get_target_name() or "").strip()
+                    status = f"Connected ({display_name})"
+                    if resolved_target:
+                        status += f" | target={resolved_target}"
+                    self.result_queue.put(('STATUS', status))
                     self._apply_enabled_breakpoints()
                 else:
                     self.result_queue.put(('ERROR', "Connect Failed"))
