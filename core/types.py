@@ -24,6 +24,7 @@ class SymbolInfo:
     enum_map: Dict[int, str] = field(default_factory=dict)
     source_file: str = ""
     source_line: int = 0
+    auto_refresh: bool = False
 
     def __repr__(self):
         return f"<Sym: {self.name} ({self.type_name}) @ {hex(self.addr)}>"

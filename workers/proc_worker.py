@@ -128,7 +128,6 @@ class MonitorProcess(multiprocessing.Process):
 
         next_watch_time = 0.0
         next_scope_time = 0.0
-        next_status_time = 0.0
         next_connection_retry_time = 0.0
 
         scope_batch_buffer = []
@@ -177,7 +176,7 @@ class MonitorProcess(multiprocessing.Process):
                 continue
 
             scope_interval = 1.0 / max(1.0, self._scope_freq)
-            watch_interval = 0.08
+            watch_interval = 0.2
 
             # --- 示波器高频块读取 ---
             scope_fatal = False
@@ -236,14 +235,20 @@ class MonitorProcess(multiprocessing.Process):
                 results, stl_results = {}, {}
                 watch_fatal = False
                 try:
-                    is_halted = False
-                    if now >= next_status_time:
-                        is_halted = self.backend.is_halted()
-                        next_status_time = now + 0.15
+                    is_halted = self.backend.is_halted()
                     if is_halted:
                         self._service_breakpoint_state()
                         is_halted = self.backend.is_halted()
-                    for sym in self._targets:
+
+                    if is_halted:
+                        targets_to_read = list(self._targets)
+                    else:
+                        targets_to_read = [
+                            sym for sym in self._targets
+                            if bool(getattr(sym, "auto_refresh", False))
+                        ]
+
+                    for sym in targets_to_read:
                         try:
                             addr = sym.addr
                             size = sym.size if sym.size > 0 else 4

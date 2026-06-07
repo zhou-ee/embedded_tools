@@ -11,6 +11,7 @@ from core.decoder import DataDecoder
 class WatchTreeWidget(QTreeWidget):
     sig_targets_changed = pyqtSignal()
     sig_memory_write_req = pyqtSignal(int, bytes)
+    AUTO_REFRESH_ROLE = Qt.ItemDataRole.UserRole + 10
     sig_add_to_scope = pyqtSignal(object)  # 传递 (abs_addr, node_info) 元组
 
     def __init__(self, parent=None):
@@ -20,12 +21,14 @@ class WatchTreeWidget(QTreeWidget):
         self.customContextMenuRequested.connect(self._ctx_menu)  # type: ignore
         self.watch_symbols = []
         self.global_types = {}
+        self._updating_auto_refresh = False
         self.itemExpanded.connect(
             lambda item: self.sig_targets_changed.emit())  # type: ignore
         self.itemCollapsed.connect(
             lambda item: self.sig_targets_changed.emit())  # type: ignore
         self.itemDoubleClicked.connect(
             self._on_item_double_clicked)  # type: ignore
+        self.itemChanged.connect(self._on_item_changed)  # type: ignore
 
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         header = self.header()
@@ -154,6 +157,55 @@ class WatchTreeWidget(QTreeWidget):
         t = type_name.lower()
         return "vector<" in t or "map<" in t or "list<" in t or "basic_string<" in t or t == "string"
 
+    def _top_level_item(self, item):
+        while item and item.parent():
+            item = item.parent()
+        return item
+
+    def _is_auto_refresh_enabled(self, item):
+        root = self._top_level_item(item)
+        if not root:
+            return False
+        return bool(root.data(0, self.AUTO_REFRESH_ROLE))
+
+    def _set_auto_refresh(self, item, enabled, emit=True):
+        root = self._top_level_item(item)
+        if not root:
+            return
+
+        enabled = bool(enabled)
+        sym = root.data(0, Qt.ItemDataRole.UserRole)
+        if sym:
+            setattr(sym, "auto_refresh", enabled)
+
+        self._updating_auto_refresh = True
+        try:
+            root.setData(0, self.AUTO_REFRESH_ROLE, enabled)
+            root.setToolTip(
+                0,
+                "Auto refreshes at 5 Hz while the target is running."
+                if enabled else
+                "Refreshes when the target is halted by a breakpoint or Halt."
+            )
+            root.setCheckState(
+                0,
+                Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked
+            )
+        finally:
+            self._updating_auto_refresh = False
+
+        if emit:
+            self.sig_targets_changed.emit()  # type: ignore
+
+    def _on_item_changed(self, item, column):
+        if self._updating_auto_refresh or column != 0 or item.parent():
+            return
+        self._set_auto_refresh(
+            item,
+            item.checkState(0) == Qt.CheckState.Checked,
+            emit=True
+        )
+
     def load_global_types(self, raw_structs):
         self.global_types = {}
         for k, v in raw_structs.items():
@@ -163,7 +215,10 @@ class WatchTreeWidget(QTreeWidget):
 
     def get_watch_symbols(self):
         targets = []
-        for sym in self.watch_symbols: targets.append(sym)
+        for sym in self.watch_symbols:
+            if not hasattr(sym, "auto_refresh"):
+                setattr(sym, "auto_refresh", False)
+            targets.append(sym)
 
         iterator = QTreeWidgetItemIterator(self)
         while iterator.value():
@@ -177,17 +232,29 @@ class WatchTreeWidget(QTreeWidget):
                     node_info.type_name)
 
                 if ptr_addr and ptr_addr != 0:
-                    targets.append(SymbolInfo(f"ptr_{ptr_addr}", ptr_addr,
-                                              pointed_size * arr_size))
+                    targets.append(SymbolInfo(
+                        f"ptr_{ptr_addr}",
+                        ptr_addr,
+                        pointed_size * arr_size,
+                        auto_refresh=self._is_auto_refresh_enabled(item)
+                    ))
             iterator += 1
         return targets
 
     def add_symbol(self, sym: SymbolInfo):
         for s in self.watch_symbols:
             if s.addr == sym.addr: return
+        if not hasattr(sym, "auto_refresh"):
+            setattr(sym, "auto_refresh", False)
         self.watch_symbols.append(sym)
         root_item = QTreeWidgetItem([sym.name, sym.type_name, "-", "-"])
+        root_item.setFlags(root_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
         root_item.setData(0, Qt.ItemDataRole.UserRole, sym)
+        self._set_auto_refresh(
+            root_item,
+            bool(getattr(sym, "auto_refresh", False)),
+            emit=False
+        )
         self.addTopLevelItem(root_item)
         self._build_tree(root_item, sym.members)
         self.sig_targets_changed.emit()  # type: ignore
@@ -562,7 +629,9 @@ class WatchTreeWidget(QTreeWidget):
 
     def _ctx_menu(self, pos):
         m = QMenu()
-        item = self.currentItem()
+        item = self.itemAt(pos)
+        if item:
+            self.setCurrentItem(item)
         if item:
             node_info = item.data(0, Qt.ItemDataRole.UserRole)
             if node_info:
@@ -579,6 +648,13 @@ class WatchTreeWidget(QTreeWidget):
                                 lambda: self._view_ptr_as_array(item))
                                 
         if item and not item.parent():
+            refresh_menu = m.addMenu("Refresh")
+            auto_action = refresh_menu.addAction("Auto Refresh While Running (5 Hz)")
+            auto_action.setCheckable(True)
+            auto_action.setChecked(self._is_auto_refresh_enabled(item))
+            auto_action.triggered.connect(
+                lambda checked=False, it=item: self._set_auto_refresh(it, checked)
+            )
             m.addAction("Remove from Watch List", self._remove_item)
             
         m.exec(self.viewport().mapToGlobal(pos))
