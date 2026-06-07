@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import multiprocessing
+from queue import Empty
 from PyQt6.QtWidgets import (
     QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
     QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
@@ -12,9 +13,9 @@ from PyQt6.QtWidgets import (
     QComboBox, QLabel, QFrame, QTabWidget, QSpacerItem, QSizePolicy,
     QPlainTextEdit, QTreeView, QMenu, QTextEdit
 )
-from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression, QRect, QSize, pyqtSignal
+from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression, QRect, QSize, QPointF, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut, QSyntaxHighlighter, \
-    QTextCharFormat, QColor, QFont, QFileSystemModel, QPainter, QTextFormat, \
+    QTextCharFormat, QColor, QFont, QFileSystemModel, QPainter, QTextFormat, QPolygonF, \
     QFontDatabase, QTextCursor
 
 from core.elf import ElfParser
@@ -233,6 +234,7 @@ class CodeEditor(QPlainTextEdit):
         self.setObjectName("CodeEditor")
         self.line_number_area = LineNumberArea(self)
         self.breakpoint_markers = {}
+        self.execution_line = 0
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.setMouseTracking(True)
         self.line_number_area.setMouseTracking(True)
@@ -260,6 +262,14 @@ class CodeEditor(QPlainTextEdit):
         }
         self.line_number_area.update()
 
+    def set_execution_line(self, line_num):
+        self.execution_line = max(0, int(line_num or 0))
+        self.highlight_current_line()
+        self.line_number_area.update()
+
+    def clear_execution_line(self):
+        self.set_execution_line(0)
+
     def is_dark_mode(self):
         app = QApplication.instance()
         if app is None:
@@ -271,27 +281,33 @@ class CodeEditor(QPlainTextEdit):
         if self.is_dark_mode():
             return {
                 "current_line": QColor("#2c313a"),
+                "execution_line": QColor("#35311f"),
                 "line_number_area": QColor("#1f2329"),
                 "current_number": QColor("#abb2bf"),
+                "execution_number": QColor("#e5c07b"),
                 "line_number": QColor("#5c6370"),
                 "breakpoint": QColor("#e06c75"),
                 "breakpoint_border": QColor("#be5046"),
                 "breakpoint_disabled": QColor("#5c6370"),
                 "gutter_hover": QColor("#313743"),
+                "execution_arrow": QColor("#e5c07b"),
             }
         return {
             "current_line": QColor("#eef4ff"),
+            "execution_line": QColor("#f8f1d5"),
             "line_number_area": QColor("#eef1f6"),
             "current_number": QColor("#111827"),
+            "execution_number": QColor("#7c5c14"),
             "line_number": QColor("#7d8793"),
             "breakpoint": QColor("#dc2626"),
             "breakpoint_border": QColor("#b91c1c"),
             "breakpoint_disabled": QColor("#9ca3af"),
             "gutter_hover": QColor("#dde8ff"),
+            "execution_arrow": QColor("#d19a66"),
         }
 
     def breakpoint_gutter_width(self):
-        return 20
+        return 28
 
     def line_number_area_width(self):
         digits = len(str(max(1, self.blockCount())))
@@ -383,12 +399,42 @@ class CodeEditor(QPlainTextEdit):
             self.line_number_area.setCursor(Qt.CursorShape.ArrowCursor)
 
     def highlight_current_line(self):
-        selection = QTextEdit.ExtraSelection()
-        selection.format.setBackground(self.editor_colors()["current_line"])
-        selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
-        selection.cursor = self.textCursor()
-        selection.cursor.clearSelection()
-        self.setExtraSelections([selection])
+        colors = self.editor_colors()
+        selections = []
+
+        current_selection = QTextEdit.ExtraSelection()
+        current_selection.format.setBackground(colors["current_line"])
+        current_selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+        current_selection.cursor = self.textCursor()
+        current_selection.cursor.clearSelection()
+        selections.append(current_selection)
+
+        if self.execution_line > 0:
+            block = self.document().findBlockByLineNumber(self.execution_line - 1)
+            if block.isValid():
+                execution_selection = QTextEdit.ExtraSelection()
+                execution_selection.format.setBackground(colors["execution_line"])
+                execution_selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+                execution_selection.cursor = self.textCursor()
+                execution_selection.cursor.setPosition(block.position())
+                execution_selection.cursor.clearSelection()
+                selections.append(execution_selection)
+
+        self.setExtraSelections(selections)
+
+    def _draw_execution_arrow(self, painter, top):
+        colors = self.editor_colors()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        center_y = top + self.fontMetrics().height() // 2
+        half_height = max(4, self.fontMetrics().height() // 4)
+        points = QPolygonF([
+            QPointF(5.0, float(center_y - half_height)),
+            QPointF(13.0, float(center_y)),
+            QPointF(5.0, float(center_y + half_height)),
+        ])
+        painter.setBrush(colors["execution_arrow"])
+        painter.setPen(colors["execution_arrow"])
+        painter.drawPolygon(points)
 
     def line_number_area_paint_event(self, event):
         colors = self.editor_colors()
@@ -406,6 +452,8 @@ class CodeEditor(QPlainTextEdit):
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
                 line = block_number + 1
+                if line == self.execution_line:
+                    self._draw_execution_arrow(painter, top)
                 if line in self.breakpoint_markers:
                     enabled = self.breakpoint_markers.get(line, True)
                     radius = 5
@@ -414,12 +462,16 @@ class CodeEditor(QPlainTextEdit):
                     painter.setBrush(color)
                     painter.setPen(colors["breakpoint_border"] if enabled else colors["breakpoint_disabled"])
                     painter.drawEllipse(
-                        gutter_width // 2 - radius,
+                        gutter_width - 13,
                         center_y - radius,
                         radius * 2,
                         radius * 2
                     )
-                painter.setPen(colors["current_number"] if block_number == current_block else colors["line_number"])
+                if line == self.execution_line:
+                    number_color = colors["execution_number"]
+                else:
+                    number_color = colors["current_number"] if block_number == current_block else colors["line_number"]
+                painter.setPen(number_color)
                 painter.drawText(
                     gutter_width, top, text_width, self.fontMetrics().height(),
                     Qt.AlignmentFlag.AlignRight, str(line))
@@ -465,6 +517,9 @@ class DebuggerWindow(QMainWindow):
         self.all_symbols = []
         self.symbol_lookup = {}
         self.current_firmware_path = None
+        self.current_execution_file = ""
+        self.current_execution_line = 0
+        self.execution_follow_threshold = 40
         self.project_dir = ""
         self.tab_files = {}  # 跟踪编辑器打开的文件：editor_widget -> file_path
         self.openocd_path = self.auto_detect_openocd()
@@ -517,6 +572,36 @@ class DebuggerWindow(QMainWindow):
         shortcut_step_out = QShortcut(QKeySequence("Shift+F11"), self)
         shortcut_step_out.activated.connect(self.step_out)
 
+    def _drain_queue(self, q, max_items=5000):
+        for _ in range(max_items):
+            try:
+                q.get_nowait()
+            except Empty:
+                break
+            except Exception:
+                break
+
+    def _reset_scope_ipc(self):
+        if self.scope_process and self.scope_process.is_alive():
+            return
+        self._drain_queue(self.scope_data_queue)
+        self._drain_queue(self.scope_cmd_queue)
+        self.scope_data_queue = multiprocessing.Queue()
+        self.scope_cmd_queue = multiprocessing.Queue()
+
+    def _make_icon_button(self, text, tooltip, slot, object_name="IconToolButton", size=30):
+        btn = QPushButton(text)
+        btn.setObjectName(object_name)
+        btn.setToolTip(tooltip)
+        btn.setFixedSize(size, size)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.clicked.connect(slot)
+        return btn
+
+    def _configure_splitter(self, splitter):
+        splitter.setHandleWidth(6)
+        splitter.setChildrenCollapsible(False)
+
     # ----------------- UI 布局构建 -----------------
     def init_ui(self):
         central_widget = QWidget()
@@ -530,24 +615,27 @@ class DebuggerWindow(QMainWindow):
         toolbar_frame.setObjectName("ToolbarFrame")
         toolbar_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         toolbar_layout = QVBoxLayout(toolbar_frame)
-        toolbar_layout.setContentsMargins(15, 8, 15, 8)
-        toolbar_layout.setSpacing(8)
+        toolbar_layout.setContentsMargins(10, 6, 10, 6)
+        toolbar_layout.setSpacing(6)
 
         # -- Toolbar Row 1: 项目与构建操作 --
         row1 = QHBoxLayout()
+        row1.setSpacing(6)
         self.lbl_title = QLabel("Embedded Tool")
         self.lbl_title.setStyleSheet("font-size: 14px; font-weight: bold; color: #ffffff;")
         row1.addWidget(self.lbl_title)
 
-        btn_select_proj = QPushButton("📂 Open Project")
+        btn_select_proj = QPushButton("Open")
+        btn_select_proj.setToolTip("Open Project")
         btn_select_proj.clicked.connect(self.select_project_folder)
         row1.addWidget(btn_select_proj)
 
-        self.btn_save = QPushButton("💾 Save")
+        self.btn_save = QPushButton("Save")
+        self.btn_save.setToolTip("Save Current File (Ctrl+S)")
         self.btn_save.clicked.connect(self.save_current_file)
         row1.addWidget(self.btn_save)
 
-        row1.addSpacing(15)
+        row1.addSpacing(8)
         row1.addWidget(QLabel("Backend:"))
         self.cb_backend = QComboBox()
         self.cb_backend.addItems(["PyOCD", "OpenOCD"])
@@ -564,61 +652,31 @@ class DebuggerWindow(QMainWindow):
         self.cb_build_type.addItems(["Debug", "Release", "MinSizeRel"])
         row1.addWidget(self.cb_build_type)
 
-        self.cb_flash_mode = QComboBox()
-        self.cb_flash_mode.addItems(["Run", "Program", "Erase"])
-        self.cb_flash_mode.currentTextChanged.connect(self.save_project_settings)
-        row1.addWidget(self.cb_flash_mode)
-
-        self.btn_build = QPushButton("🔨 Build")
+        self.btn_build = QPushButton("Build")
+        self.btn_build.setToolTip("Build Project (Ctrl+B)")
         self.btn_build.setObjectName("btn_reset") # 借用样式颜色
         self.btn_build.clicked.connect(self.start_build)
         row1.addWidget(self.btn_build)
 
-        self.btn_flash = QPushButton("⚡ Flash")
+        self.btn_flash = QPushButton("Flash")
+        self.btn_flash.setToolTip("Flash Target")
         self.btn_flash.setObjectName("btn_flash")
         self.btn_flash.clicked.connect(self.start_flash)
         row1.addWidget(self.btn_flash)
 
-        self.btn_monitor = QPushButton("▶ Start Monitor")
+        self.btn_monitor = QPushButton("Start")
+        self.btn_monitor.setToolTip("Start/Stop Monitor")
         self.btn_monitor.setObjectName("btn_monitor")
         self.btn_monitor.clicked.connect(self.toggle_monitor)
         row1.addWidget(self.btn_monitor)
 
-        self.btn_continue = QPushButton("▶ Continue")
-        self.btn_continue.setObjectName("btn_debug")
-        self.btn_continue.clicked.connect(self.continue_run)
-        row1.addWidget(self.btn_continue)
-
-        self.btn_halt = QPushButton("⏸ Halt")
-        self.btn_halt.setObjectName("btn_halt")
-        self.btn_halt.clicked.connect(self.halt_target)
-        row1.addWidget(self.btn_halt)
-
-        self.btn_step_over = QPushButton("↷ Step Over")
-        self.btn_step_over.setObjectName("btn_debug")
-        self.btn_step_over.clicked.connect(self.step_over)
-        row1.addWidget(self.btn_step_over)
-
-        self.btn_step_into = QPushButton("↓ Step Into")
-        self.btn_step_into.setObjectName("btn_debug")
-        self.btn_step_into.clicked.connect(self.step_into)
-        row1.addWidget(self.btn_step_into)
-
-        self.btn_step_out = QPushButton("↑ Step Out")
-        self.btn_step_out.setObjectName("btn_debug")
-        self.btn_step_out.clicked.connect(self.step_out)
-        row1.addWidget(self.btn_step_out)
-
-        self.btn_reset = QPushButton("🔄 Reset")
-        self.btn_reset.setObjectName("btn_reset")
-        self.btn_reset.clicked.connect(self.on_reset_click)
-        row1.addWidget(self.btn_reset)
-
-        self.btn_scope = QPushButton("📈 Scope")
+        self.btn_scope = QPushButton("Scope")
+        self.btn_scope.setToolTip("Open Oscilloscope")
         self.btn_scope.clicked.connect(self.open_scope)
         row1.addWidget(self.btn_scope)
 
-        self.btn_theme = QPushButton("☀ Light Mode")
+        self.btn_theme = QPushButton("Light")
+        self.btn_theme.setToolTip("Toggle Theme")
         self.btn_theme.clicked.connect(self.toggle_theme)
         row1.addWidget(self.btn_theme)
 
@@ -626,21 +684,30 @@ class DebuggerWindow(QMainWindow):
 
         # -- Toolbar Row 2: 调试与环境高级选项 --
         row2 = QHBoxLayout()
+        row2.setSpacing(6)
         row2.addWidget(QLabel("CMake Options:"))
         self.le_cmake_opts = QLineEdit()
         self.le_cmake_opts.setPlaceholderText("e.g. -DROBOT_ID=1")
+        self.le_cmake_opts.setMinimumWidth(90)
         self.le_cmake_opts.textChanged.connect(self.save_project_settings)
         row2.addWidget(self.le_cmake_opts, stretch=3)
 
-        row2.addSpacing(15)
+        row2.addSpacing(8)
+        row2.addWidget(QLabel("Flash:"))
+        self.cb_flash_mode = QComboBox()
+        self.cb_flash_mode.addItems(["Run", "Program", "Erase"])
+        self.cb_flash_mode.currentTextChanged.connect(self.save_project_settings)
+        row2.addWidget(self.cb_flash_mode)
+
         self.lbl_cfg = QLabel("OpenOCD Config:")
         row2.addWidget(self.lbl_cfg)
         self.cb_cfg_file = QComboBox()
-        self.cb_cfg_file.setMinimumWidth(200)
+        self.cb_cfg_file.setMinimumWidth(120)
         self.cb_cfg_file.currentIndexChanged.connect(self.save_project_settings)
         row2.addWidget(self.cb_cfg_file, stretch=2)
 
-        self.btn_browse_cfg = QPushButton("Browse...")
+        self.btn_browse_cfg = QPushButton("...")
+        self.btn_browse_cfg.setToolTip("Browse OpenOCD Config")
         self.btn_browse_cfg.clicked.connect(self.browse_cfg)
         row2.addWidget(self.btn_browse_cfg)
 
@@ -649,10 +716,12 @@ class DebuggerWindow(QMainWindow):
 
         # ================= 2. 主分割视窗 (左右结构) =================
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._configure_splitter(self.main_splitter)
         main_layout.addWidget(self.main_splitter, stretch=1)
 
         # -- Left Column Tabs (File Tree & Symbol List) --
         self.left_tabs = QTabWidget()
+        self.left_tabs.setMinimumWidth(120)
         
         # Tab 1: File System Tree
         self.file_model = QFileSystemModel()
@@ -688,10 +757,13 @@ class DebuggerWindow(QMainWindow):
 
         # ================= 3. 居中与右侧面板分割 (编辑器/调试面板与监视器) =================
         self.right_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._configure_splitter(self.right_splitter)
         self.main_splitter.addWidget(self.right_splitter)
 
         # -- Middle Panel (Editor & Debug Panel) --
         self.middle_splitter = QSplitter(Qt.Orientation.Vertical)
+        self._configure_splitter(self.middle_splitter)
+        self.middle_splitter.setMinimumWidth(260)
         self.right_splitter.addWidget(self.middle_splitter)
 
         # TabWidget 1: Editor Tabs
@@ -700,9 +772,44 @@ class DebuggerWindow(QMainWindow):
         self.tab_widget.tabCloseRequested.connect(self.close_tab)
         self.middle_splitter.addWidget(self.tab_widget)
 
-        # TabWidget 2: Debugger Console & Call Stack
+        # Debug tool window: compact controls + debug tabs
+        self.debug_panel = QFrame()
+        self.debug_panel.setObjectName("DebugPanel")
+        debug_panel_layout = QVBoxLayout(self.debug_panel)
+        debug_panel_layout.setContentsMargins(0, 0, 0, 0)
+        debug_panel_layout.setSpacing(0)
+
+        debug_toolbar = QHBoxLayout()
+        debug_toolbar.setContentsMargins(6, 4, 6, 4)
+        debug_toolbar.setSpacing(5)
+        lbl_debug = QLabel("Debug")
+        lbl_debug.setObjectName("DebugToolTitle")
+        debug_toolbar.addWidget(lbl_debug)
+
+        self.btn_continue = self._make_icon_button("▶", "Continue (F5)", self.continue_run)
+        debug_toolbar.addWidget(self.btn_continue)
+
+        self.btn_halt = self._make_icon_button("⏸", "Halt Target", self.halt_target, "IconToolButtonWarn")
+        debug_toolbar.addWidget(self.btn_halt)
+
+        self.btn_step_over = self._make_icon_button("↷", "Step Over (F10)", self.step_over)
+        debug_toolbar.addWidget(self.btn_step_over)
+
+        self.btn_step_into = self._make_icon_button("↓", "Step Into (F11)", self.step_into)
+        debug_toolbar.addWidget(self.btn_step_into)
+
+        self.btn_step_out = self._make_icon_button("↑", "Step Out (Shift+F11)", self.step_out)
+        debug_toolbar.addWidget(self.btn_step_out)
+
+        self.btn_reset = self._make_icon_button("↻", "Reset Target", self.on_reset_click, "IconToolButtonAccent")
+        debug_toolbar.addWidget(self.btn_reset)
+
+        debug_toolbar.addStretch()
+        debug_panel_layout.addLayout(debug_toolbar)
+
         self.debug_tabs = QTabWidget()
-        self.middle_splitter.addWidget(self.debug_tabs)
+        debug_panel_layout.addWidget(self.debug_tabs)
+        self.middle_splitter.addWidget(self.debug_panel)
 
         # Console Tab
         self.txt_log = QPlainTextEdit()
@@ -741,7 +848,8 @@ class DebuggerWindow(QMainWindow):
         stack_left_layout.setContentsMargins(0, 0, 0, 0)
         
         stack_btn_layout = QHBoxLayout()
-        btn_refresh_stack = QPushButton("🔄 Refresh Call Stack")
+        btn_refresh_stack = QPushButton("Refresh")
+        btn_refresh_stack.setToolTip("Refresh Call Stack and Registers")
         btn_refresh_stack.clicked.connect(self.request_regs_and_stack)
         stack_btn_layout.addWidget(btn_refresh_stack)
         stack_btn_layout.addStretch()
@@ -771,6 +879,7 @@ class DebuggerWindow(QMainWindow):
 
         # -- Right Panel (Watch Tree) --
         self.tree_watch = WatchTreeWidget()
+        self.tree_watch.setMinimumWidth(150)
         self.tree_watch.setAlternatingRowColors(True)
         self.tree_watch.sig_targets_changed.connect(self.sync_engine_targets)
         self.tree_watch.sig_memory_write_req.connect(self.on_memory_write)
@@ -778,6 +887,12 @@ class DebuggerWindow(QMainWindow):
         self.right_splitter.addWidget(self.tree_watch)
 
         # 设置分割窗口尺寸比例
+        self.main_splitter.setStretchFactor(0, 0)
+        self.main_splitter.setStretchFactor(1, 1)
+        self.right_splitter.setStretchFactor(0, 1)
+        self.right_splitter.setStretchFactor(1, 0)
+        self.middle_splitter.setStretchFactor(0, 1)
+        self.middle_splitter.setStretchFactor(1, 0)
         self.main_splitter.setSizes([250, 1150])
         self.right_splitter.setSizes([850, 300])
         self.middle_splitter.setSizes([500, 300])
@@ -896,7 +1011,8 @@ class DebuggerWindow(QMainWindow):
             "backend": self.cb_backend.currentText().lower(),
             "target_type": self.target_type,
             "cfg_file": self.cb_cfg_file.currentData(),
-            "openocd_path": self.openocd_path
+            "openocd_path": self.openocd_path,
+            "elf_path": self.current_firmware_path or ""
         }
 
     # ----------------- 界面控制与逻辑切换 -----------------
@@ -913,6 +1029,7 @@ class DebuggerWindow(QMainWindow):
             self.project_dir = folder
             self.elf_parser = None
             self.current_firmware_path = None
+            self.clear_execution_location()
             self.all_symbols = []
             self.symbol_lookup = {}
             self.filter_symbols("")
@@ -946,6 +1063,7 @@ class DebuggerWindow(QMainWindow):
             if self.tab_files.get(editor) == path:
                 self.tab_widget.setCurrentIndex(i)
                 self.refresh_editor_breakpoint_markers(editor)
+                self.refresh_editor_execution_marker(editor)
                 return
 
         # 检查是否为二进制文件
@@ -978,6 +1096,7 @@ class DebuggerWindow(QMainWindow):
         index = self.tab_widget.addTab(editor, file_name)
         self.tab_widget.setCurrentIndex(index)
         self.refresh_editor_breakpoint_markers(editor)
+        self.refresh_editor_execution_marker(editor)
 
     def on_editor_changed(self, editor):
         index = self.tab_widget.indexOf(editor)
@@ -1050,6 +1169,83 @@ class DebuggerWindow(QMainWindow):
             or right_norm.endswith("/" + left_norm)
         )
 
+    def _editor_visible_center_line(self, editor):
+        if not isinstance(editor, QPlainTextEdit):
+            return 0
+
+        block = editor.firstVisibleBlock()
+        if not block.isValid():
+            return editor.textCursor().blockNumber() + 1
+
+        first_line = block.blockNumber() + 1
+        last_line = first_line
+        top = int(editor.blockBoundingGeometry(block).translated(editor.contentOffset()).top())
+        bottom = top + int(editor.blockBoundingRect(block).height())
+        viewport_bottom = editor.viewport().rect().bottom()
+
+        while block.isValid() and top <= viewport_bottom:
+            if block.isVisible():
+                last_line = block.blockNumber() + 1
+            block = block.next()
+            if not block.isValid():
+                break
+            top = bottom
+            bottom = top + int(editor.blockBoundingRect(block).height())
+
+        return (first_line + last_line) // 2 if last_line >= first_line else first_line
+
+    def refresh_editor_execution_marker(self, editor):
+        if not hasattr(editor, "set_execution_line"):
+            return
+
+        path = self.tab_files.get(editor, "")
+        if self.current_execution_file and self.current_execution_line > 0 and self.source_paths_match(path, self.current_execution_file):
+            editor.set_execution_line(self.current_execution_line)
+        else:
+            editor.clear_execution_line()
+
+    def refresh_all_editor_execution_markers(self):
+        for editor in list(self.tab_files.keys()):
+            self.refresh_editor_execution_marker(editor)
+
+    def clear_execution_location(self):
+        self.current_execution_file = ""
+        self.current_execution_line = 0
+        self.refresh_all_editor_execution_markers()
+
+    def should_follow_execution(self, file_path, line_num):
+        if not file_path or line_num <= 0:
+            return True
+
+        current_editor = self.tab_widget.currentWidget()
+        if not isinstance(current_editor, QPlainTextEdit):
+            return True
+
+        current_path = self.tab_files.get(current_editor, "")
+        if not self.source_paths_match(current_path, file_path):
+            return True
+
+        reference_line = self._editor_visible_center_line(current_editor)
+        if reference_line <= 0:
+            reference_line = current_editor.textCursor().blockNumber() + 1
+        return abs(int(line_num) - int(reference_line)) > self.execution_follow_threshold
+
+    def set_execution_location(self, file_path, line_num, follow=True):
+        abs_path = self.resolve_source_path(file_path)
+        line_num = int(line_num or 0)
+        if not abs_path or not os.path.exists(abs_path) or line_num <= 0:
+            return False
+
+        self.current_execution_file = abs_path
+        self.current_execution_line = line_num
+        self.refresh_all_editor_execution_markers()
+
+        if follow and self.should_follow_execution(abs_path, line_num):
+            self.open_source_location(abs_path, line_num, center=True)
+            self.refresh_all_editor_execution_markers()
+
+        return True
+
     def resolve_source_path(self, file_path):
         if not file_path or file_path == "unknown":
             return ""
@@ -1074,7 +1270,7 @@ class DebuggerWindow(QMainWindow):
 
         return raw
 
-    def open_source_location(self, file_path, line_num=0):
+    def open_source_location(self, file_path, line_num=0, center=True):
         abs_path = self.resolve_source_path(file_path)
         if not abs_path or not os.path.exists(abs_path):
             self.append_log(f"<span style='color: #e06c75;'>[Error] Source file not found: {abs_path or file_path}</span><br>")
@@ -1089,7 +1285,9 @@ class DebuggerWindow(QMainWindow):
                 cursor = editor.textCursor()
                 cursor.setPosition(block.position())
                 editor.setTextCursor(cursor)
-                editor.centerCursor()
+                if center:
+                    editor.centerCursor()
+        self.refresh_editor_execution_marker(editor)
         return True
 
     def refresh_all_editor_breakpoint_markers(self):
@@ -1319,6 +1517,8 @@ class DebuggerWindow(QMainWindow):
             self.tree_watch.load_global_types(self.elf_parser.structs_layout)
             self.refresh_breakpoint_symbol_refs()
             self.refresh_all_editor_breakpoint_markers()
+            if self.engine and self.engine.isRunning():
+                self.engine.update_elf_path(elf_path)
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to parse ELF symbols:\n{e}")
             self.current_firmware_path = None
@@ -1365,8 +1565,8 @@ class DebuggerWindow(QMainWindow):
 
             if self.scope_process and self.scope_process.is_alive():
                 self.scope_process.terminate()
+                self.scope_process.join(0.5)
                 self.scope_process = None
-                self.scope_symbols.clear()
 
             try: self.engine.sig_data.disconnect()
             except: pass
@@ -1384,12 +1584,13 @@ class DebuggerWindow(QMainWindow):
             zombie_ref.finished.connect(lambda: self._cleanup_zombie(zombie_ref))
             self.engine = None
 
-            self.btn_monitor.setText("▶ Start Monitor")
+            self.btn_monitor.setText("Start")
             self.btn_monitor.setObjectName("btn_monitor")
             self.set_debug_controls_enabled(False)
             self.apply_theme()
             self.tree_watch.update_status("Stopped")
-            
+            self.clear_execution_location()
+
             # 清空寄存器表和栈
             self.tbl_regs.setRowCount(0)
             self.tbl_stack.setRowCount(0)
@@ -1401,6 +1602,7 @@ class DebuggerWindow(QMainWindow):
                 QMessageBox.warning(self, "Warning", "Please select a valid OpenOCD .cfg file first!")
                 return
 
+            self._reset_scope_ipc()
             self.engine = MonitorEngine(self.scope_data_queue, config)
             self.engine.sig_status.connect(self.statusBar().showMessage)
             self.engine.sig_data.connect(self.tree_watch.update_data)
@@ -1415,7 +1617,7 @@ class DebuggerWindow(QMainWindow):
             for bp in self.iter_breakpoints():
                 self.engine.set_breakpoint(bp)
 
-            self.btn_monitor.setText("⏹ Stop Monitor")
+            self.btn_monitor.setText("Stop")
             self.btn_monitor.setObjectName("btn_monitor_active")
             self.set_debug_controls_enabled(True)
             self.apply_theme()
@@ -1442,6 +1644,7 @@ class DebuggerWindow(QMainWindow):
             getattr(self, "btn_step_over", None),
             getattr(self, "btn_step_into", None),
             getattr(self, "btn_step_out", None),
+            getattr(self, "btn_reset", None),
         ):
             if btn is not None:
                 btn.setEnabled(bool(enabled))
@@ -1498,12 +1701,18 @@ class DebuggerWindow(QMainWindow):
 
     # ----------------- 示波器桥接 -----------------
     def open_scope(self):
-        if not self.engine:
+        if not self.engine or not self.engine.isRunning():
             QMessageBox.warning(self, "Warning", "Please start Monitor first!")
             return
 
-        if self.scope_process and self.scope_process.is_alive():
-            return
+        if self.scope_process:
+            if self.scope_process.is_alive():
+                return
+            self.scope_process.join(0.2)
+            self.scope_process = None
+
+        self._drain_queue(self.scope_data_queue)
+        self._drain_queue(self.scope_cmd_queue)
 
         from ui.scope_window import run_scope_app
         self.scope_process = multiprocessing.Process(
@@ -1512,27 +1721,38 @@ class DebuggerWindow(QMainWindow):
         )
         self.scope_process.start()
         self._push_scope_symbols()
+        self.engine.update_scope_targets(self.scope_symbols)
+        self.engine.set_scope_freq(self.current_scope_freq)
 
     def poll_scope_cmds(self):
-        while not self.scope_cmd_queue.empty():
+        while True:
             try:
                 cmd, payload = self.scope_cmd_queue.get_nowait()
                 if cmd == 'SET_FREQ':
                     self.current_scope_freq = payload
                     if self.engine:
                         self.engine.set_scope_freq(payload)
+                elif cmd == 'REMOVE_SYMBOL':
+                    self.remove_scope_symbol(payload)
+                elif cmd == 'CLEAR_SYMBOLS':
+                    self.clear_scope_symbols()
                 elif cmd == 'CLOSED':
                     self.on_scope_closed()
+            except Empty:
+                break
             except:
                 break
 
     def on_scope_closed(self):
-        self.scope_symbols.clear()
-        if self.engine:
+        if self.engine and self.engine.isRunning():
             self.engine.update_scope_targets([])
         if self.scope_process:
             self.scope_process.join(0.5)
+            if self.scope_process.is_alive():
+                self.scope_process.terminate()
+                self.scope_process.join(0.5)
             self.scope_process = None
+        self._drain_queue(self.scope_data_queue)
 
     def add_to_scope_from_tree(self, payload):
         abs_addr, node_info = payload
@@ -1562,8 +1782,41 @@ class DebuggerWindow(QMainWindow):
 
         self.statusBar().showMessage(f"Added '{sym.name}' to Scope", 3000)
 
+    def remove_scope_symbol(self, addr):
+        try:
+            clean_addr = int(addr)
+        except (TypeError, ValueError):
+            return
+
+        before = len(self.scope_symbols)
+        self.scope_symbols = [s for s in self.scope_symbols if s.addr != clean_addr]
+        if len(self.scope_symbols) == before:
+            return
+
+        self._push_scope_symbols()
+        if self.engine and self.engine.isRunning():
+            active = self.scope_symbols if self.scope_process and self.scope_process.is_alive() else []
+            self.engine.update_scope_targets(active)
+        self.statusBar().showMessage(f"Removed scope variable at 0x{clean_addr:X}", 3000)
+
+    def clear_scope_symbols(self):
+        if not self.scope_symbols:
+            return
+        self.scope_symbols.clear()
+        self._push_scope_symbols()
+        if self.engine and self.engine.isRunning():
+            self.engine.update_scope_targets([])
+        self.statusBar().showMessage("Cleared scope variables", 3000)
+
     def _push_scope_symbols(self):
-        sym_dict = {s.addr: {'name': s.name, 'size': s.size} for s in self.scope_symbols}
+        sym_dict = {
+            s.addr: {
+                'name': s.name,
+                'size': s.size,
+                'type_name': getattr(s, 'type_name', '')
+            }
+            for s in self.scope_symbols
+        }
         self.scope_data_queue.put(('SYMBOLS', sym_dict))
 
     def on_memory_write(self, addr, data):
@@ -1838,6 +2091,11 @@ class DebuggerWindow(QMainWindow):
                 self.debug_tabs.setCurrentIndex(1)
                 break
 
+        if self.elf_parser:
+            file_path, line_num = self.elf_parser.get_line_by_pc(addr)
+            if file_path and line_num:
+                self.set_execution_location(file_path, line_num, follow=True)
+
     def remove_breakpoint_row(self, addr):
         addr = addr & ~1
         for row in range(self.tbl_breakpoints.rowCount()):
@@ -1913,6 +2171,12 @@ class DebuggerWindow(QMainWindow):
             self.tbl_regs.setItem(0, 1, QTableWidgetItem("-"))
             self.tbl_regs.setItem(0, 2, QTableWidgetItem("-"))
             return
+
+        if self.elf_parser:
+            pc = int(regs.get("pc", 0)) & ~1
+            file_path, line_num = self.elf_parser.get_line_by_pc(pc)
+            if file_path and line_num:
+                self.set_execution_location(file_path, line_num, follow=True)
 
         # 1. 刷新内核寄存器栏目
         self.tbl_regs.setRowCount(len(regs))

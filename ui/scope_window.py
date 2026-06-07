@@ -7,10 +7,11 @@ from collections import deque
 from PyQt6.QtWidgets import (
     QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
     QSpinBox, QLabel, QApplication, QSpacerItem, QSizePolicy, QCheckBox,
-    QFileDialog, QMessageBox
+    QFileDialog, QMessageBox, QTableWidget, QTableWidgetItem,
+    QAbstractItemView, QHeaderView
 )
 from PyQt6.QtCore import Qt, QTimer, QRectF, pyqtSignal, QPointF, QThread
-from PyQt6.QtGui import QPainter, QPen, QColor, QPainterPath, QFont
+from PyQt6.QtGui import QPainter, QPen, QColor, QPainterPath, QFont, QBrush
 
 # 将基础目录加入 sys.path 以防子进程找不到 ui 模块
 base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -85,6 +86,7 @@ class ModernScopeWidget(QWidget):
         self.timestamps = deque(maxlen=self.max_buffer)
         self.curves = {}
         self.symbols_info = {}
+        self.latest_values = {}
 
         self.colors = [
             QColor("#00E5FF"), QColor("#FF0055"), QColor("#39FF14"),
@@ -113,7 +115,30 @@ class ModernScopeWidget(QWidget):
         self.render_timer.start(20)
 
     def update_symbols(self, sym_dict):
-        self.symbols_info = sym_dict
+        normalized = {}
+        for addr, info in (sym_dict or {}).items():
+            try:
+                normalized[int(addr)] = info or {}
+            except (TypeError, ValueError):
+                continue
+
+        self.symbols_info = normalized
+        active_addrs = set(normalized.keys())
+
+        for addr in list(self.curves.keys()):
+            if addr not in active_addrs:
+                self.curves.pop(addr, None)
+                self.color_map.pop(addr, None)
+                self.latest_values.pop(addr, None)
+
+        if not active_addrs:
+            self.timestamps.clear()
+            self.curves.clear()
+            self.color_map.clear()
+            self.latest_values.clear()
+            self.exact_view_offset = 0.0
+
+        self.update()
 
     def add_data_batch(self, batch_list):
         if self.paused: return
@@ -136,8 +161,10 @@ class ModernScopeWidget(QWidget):
                     v = float(val)
                     if math.isinf(v): v = float('nan')
                     self.curves[addr].append(v)
+                    self.latest_values[addr] = v
                 except:
                     self.curves[addr].append(float('nan'))
+                    self.latest_values[addr] = float('nan')
 
         if not self.follow_latest:
             self.exact_view_offset += new_count
@@ -418,14 +445,14 @@ class ModernScopeWidget(QWidget):
 
             status_text = []
             if self.follow_latest:
-                status_text.append("✅ Follow Latest")
+                status_text.append("Follow Latest")
             else:
-                status_text.append("🚫 Man-Pan (X)")
+                status_text.append("Manual Pan (X)")
 
             if self.auto_range:
-                status_text.append("✅ Auto Range")
+                status_text.append("Auto Range")
             else:
-                status_text.append("🚫 Man-Zoom (Y)")
+                status_text.append("Manual Zoom (Y)")
 
             painter.setPen(QColor("#FFCC00") if not (
                         self.auto_range and self.follow_latest) else text_color)
@@ -468,13 +495,15 @@ class ScopeWindow(QMainWindow):
         super().__init__()
         self.cmd_q = cmd_q
         self.setWindowTitle("Embedded Tool - Oscilloscope")
-        self.resize(1000, 550)
+        self.resize(1000, 650)
         self.default_palette = QApplication.palette()
         self.current_freq = 50
 
         main_widget = QWidget()
         self.setCentralWidget(main_widget)
         layout = QVBoxLayout(main_widget)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
 
         tool_layout = QHBoxLayout()
 
@@ -482,10 +511,10 @@ class ScopeWindow(QMainWindow):
         self.chk_follow.setChecked(True)
         self.chk_follow.stateChanged.connect(self.on_follow_toggled)
 
-        self.btn_auto = QPushButton("🔄 Auto Range (Y)")
+        self.btn_auto = QPushButton("Auto Range (Y)")
         self.btn_auto.clicked.connect(self.force_auto_range)
 
-        self.btn_pause = QPushButton("⏸ Pause")
+        self.btn_pause = QPushButton("Pause")
         self.btn_pause.setCheckable(True)
         self.btn_pause.clicked.connect(self.on_pause)
 
@@ -494,16 +523,16 @@ class ScopeWindow(QMainWindow):
         self.spin_freq.setValue(50)
         self.spin_freq.setSuffix(" Hz")
         self.spin_freq.setSingleStep(50)
-        self.btn_apply = QPushButton("⚡ Set Freq")
+        self.btn_apply = QPushButton("Set Freq")
         self.btn_apply.clicked.connect(self.apply_freq)
 
-        self.btn_clear = QPushButton("🗑 Clear")
+        self.btn_clear = QPushButton("Clear Plot")
         self.btn_clear.clicked.connect(self.clear_data)
 
-        self.btn_export = QPushButton("💾 Export CSV")
+        self.btn_export = QPushButton("Export CSV")
         self.btn_export.clicked.connect(self.export_csv)
 
-        self.btn_help = QPushButton("💡 Help")
+        self.btn_help = QPushButton("Help")
         self.btn_help.clicked.connect(self.show_help)
 
         tool_layout.addWidget(self.chk_follow)
@@ -525,16 +554,126 @@ class ScopeWindow(QMainWindow):
         layout.addLayout(tool_layout)
 
         self.scope = ModernScopeWidget()
-        layout.addWidget(self.scope)
+        layout.addWidget(self.scope, 1)
         self.scope.sig_state_changed.connect(self.on_scope_state_changed)
 
+        symbol_header = QHBoxLayout()
+        symbol_header.setContentsMargins(0, 0, 0, 0)
+        self.lbl_symbols = QLabel("Scope Variables")
+        self.lbl_symbols.setObjectName("ScopeSectionLabel")
+        self.btn_clear_symbols = QPushButton("Clear All")
+        self.btn_clear_symbols.clicked.connect(self.request_clear_symbols)
+        symbol_header.addWidget(self.lbl_symbols)
+        symbol_header.addStretch()
+        symbol_header.addWidget(self.btn_clear_symbols)
+        layout.addLayout(symbol_header)
+
+        self.tbl_symbols = QTableWidget(0, 5)
+        self.tbl_symbols.setHorizontalHeaderLabels(["Name", "Type", "Address", "Last", ""])
+        self.tbl_symbols.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl_symbols.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl_symbols.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.tbl_symbols.verticalHeader().setVisible(False)
+        self.tbl_symbols.setAlternatingRowColors(True)
+        self.tbl_symbols.setShowGrid(False)
+        self.tbl_symbols.setMinimumHeight(110)
+        self.tbl_symbols.setMaximumHeight(170)
+        header = self.tbl_symbols.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self.tbl_symbols)
+
         self.receiver = ScopeDataReceiver(data_q)
-        self.receiver.sig_batch.connect(self.scope.add_data_batch)
-        self.receiver.sig_symbols.connect(self.scope.update_symbols)
+        self.receiver.sig_batch.connect(self.on_data_batch)
+        self.receiver.sig_symbols.connect(self.on_symbols_updated)
         self.receiver.sig_theme.connect(self.update_theme)
         self.receiver.start()
 
+        self.value_timer = QTimer(self)
+        self.value_timer.timeout.connect(self.refresh_symbol_values)
+        self.value_timer.start(250)
+
         self.update_theme(init_dark)
+
+    def on_data_batch(self, batch_list):
+        self.scope.add_data_batch(batch_list)
+
+    def on_symbols_updated(self, sym_dict):
+        self.scope.update_symbols(sym_dict)
+        self.refresh_symbol_table()
+
+    def _table_item(self, text, addr=None, align=None):
+        item = QTableWidgetItem(text)
+        if addr is not None:
+            item.setData(Qt.ItemDataRole.UserRole, int(addr))
+        if align is not None:
+            item.setTextAlignment(align)
+        return item
+
+    def refresh_symbol_table(self):
+        symbols = self.scope.symbols_info
+        self.tbl_symbols.setRowCount(0)
+
+        for row, (addr, info) in enumerate(
+                sorted(symbols.items(), key=lambda item: item[1].get('name', str(item[0])))):
+            self.tbl_symbols.insertRow(row)
+            name = info.get('name', f"0x{addr:X}")
+            type_name = info.get('type_name') or f"{info.get('size', 0)} bytes"
+
+            name_item = self._table_item(name, addr)
+            color = self.scope.color_map.get(addr)
+            if color is not None:
+                name_item.setForeground(QBrush(color))
+
+            self.tbl_symbols.setItem(row, 0, name_item)
+            self.tbl_symbols.setItem(row, 1, self._table_item(type_name, addr))
+            self.tbl_symbols.setItem(
+                row, 2,
+                self._table_item(f"0x{addr:08X}", addr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            )
+            self.tbl_symbols.setItem(
+                row, 3,
+                self._table_item(self._format_latest_value(addr), addr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            )
+
+            btn_remove = QPushButton("Remove")
+            btn_remove.setObjectName("ScopeRemoveButton")
+            btn_remove.clicked.connect(lambda checked=False, a=addr: self.request_remove_symbol(a))
+            self.tbl_symbols.setCellWidget(row, 4, btn_remove)
+            self.tbl_symbols.setRowHeight(row, 28)
+
+        self.btn_clear_symbols.setEnabled(bool(symbols))
+
+    def refresh_symbol_values(self):
+        for row in range(self.tbl_symbols.rowCount()):
+            item = self.tbl_symbols.item(row, 0)
+            value_item = self.tbl_symbols.item(row, 3)
+            if not item or not value_item:
+                continue
+            addr = item.data(Qt.ItemDataRole.UserRole)
+            if addr is None:
+                continue
+            value_item.setText(self._format_latest_value(int(addr)))
+
+    def _format_latest_value(self, addr):
+        value = self.scope.latest_values.get(addr)
+        if value is None:
+            return "-"
+        try:
+            if math.isnan(value):
+                return "NaN"
+            return self.scope._format_value(float(value))
+        except (TypeError, ValueError):
+            return str(value)
+
+    def request_remove_symbol(self, addr):
+        self.cmd_q.put(('REMOVE_SYMBOL', int(addr)))
+
+    def request_clear_symbols(self):
+        self.cmd_q.put(('CLEAR_SYMBOLS', None))
 
     def show_help(self):
         msg = (
@@ -565,11 +704,11 @@ class ScopeWindow(QMainWindow):
 
     def on_pause(self, checked):
         self.scope.paused = checked
-        self.btn_pause.setText("▶ Resume" if checked else "⏸ Pause")
+        self.btn_pause.setText("Resume" if checked else "Pause")
 
     def apply_freq(self):
         freq = self.spin_freq.value()
-        addr_size_list = [(addr, info['size']) for addr, info in
+        addr_size_list = [(addr, info.get('size', 4)) for addr, info in
                           self.scope.symbols_info.items()]
 
         # 频率拦截防护
@@ -586,8 +725,10 @@ class ScopeWindow(QMainWindow):
     def clear_data(self):
         self.scope.timestamps.clear()
         self.scope.curves.clear()
+        self.scope.latest_values.clear()
         self.scope.exact_view_offset = 0.0
         self.scope.update()
+        self.refresh_symbol_values()
 
     def export_csv(self):
         if not self.scope.timestamps: return

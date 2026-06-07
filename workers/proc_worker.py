@@ -34,6 +34,7 @@ CMD_HALT = 'HALT'
 CMD_STEP_INTO = 'STEP_INTO'
 CMD_STEP_OVER = 'STEP_OVER'
 CMD_STEP_OUT = 'STEP_OUT'
+CMD_UPDATE_ELF_PATH = 'UPDATE_ELF_PATH'
 
 
 class MonitorProcess(multiprocessing.Process):
@@ -44,6 +45,8 @@ class MonitorProcess(multiprocessing.Process):
         self.scope_data_queue = scope_data_queue
         self.backend_config = backend_config
         self.backend = None
+        self.elf_parser = None
+        self._elf_path = str(backend_config.get("elf_path", "") or "")
 
         self._targets = []
         self._scope_targets = []
@@ -78,6 +81,19 @@ class MonitorProcess(multiprocessing.Process):
         self._held_break_addr = None
         self._ignore_break_once.clear()
 
+    def _load_elf_parser(self):
+        elf_path = self._elf_path or str(self.backend_config.get("elf_path", "") or "")
+        if not elf_path or not os.path.exists(elf_path):
+            self.elf_parser = None
+            return
+        try:
+            from core.elf import ElfParser
+            parser = ElfParser(elf_path)
+            parser.parse()
+            self.elf_parser = parser
+        except Exception:
+            self.elf_parser = None
+
     def _update_scope_blocks(self):
         if not self._scope_targets:
             self._scope_blocks = []
@@ -108,6 +124,7 @@ class MonitorProcess(multiprocessing.Process):
 
     def _main_loop(self):
         self.backend = create_backend(self.backend_config)
+        self._load_elf_parser()
 
         next_watch_time = 0.0
         next_scope_time = 0.0
@@ -145,6 +162,7 @@ class MonitorProcess(multiprocessing.Process):
                     time.sleep(0.2)
 
                     self.backend = create_backend(self.backend_config)
+                    self._load_elf_parser()
                     if self.backend.probe_check():
                         try:
                             if self.backend.connect(mode="attach"):
@@ -295,6 +313,9 @@ class MonitorProcess(multiprocessing.Process):
             self._command_step_over()
         elif cmd == CMD_STEP_OUT:
             self._command_step_out()
+        elif cmd == CMD_UPDATE_ELF_PATH:
+            self._elf_path = str(payload or "")
+            self._load_elf_parser()
         elif cmd == CMD_WRITE_MEM:
             addr, data = payload
             if self.backend and self.backend.is_connected():
@@ -475,6 +496,9 @@ class MonitorProcess(multiprocessing.Process):
             bp = self._find_breakpoint_for_pc(pc)
             instr = self._read_thumb_instruction(pc)
 
+            if self._step_over_source_line(pc, bp):
+                return
+
             if instr["is_call"]:
                 next_addr = instr["next_addr"]
                 if not self._valid_code_addr(next_addr):
@@ -629,6 +653,29 @@ class MonitorProcess(multiprocessing.Process):
             "is_call": bool(is_bl_imm or is_blx_reg),
             "next_addr": next_addr,
         }
+
+    def _step_over_source_line(self, pc, bp):
+        if not self.elf_parser:
+            return False
+
+        current_file, current_line = self.elf_parser.get_line_by_pc(pc)
+        next_file, next_line, next_addr = self.elf_parser.get_next_line_after_pc(
+            pc, (current_file, current_line)
+        )
+        if not next_file or next_line <= 0 or not self._valid_code_addr(next_addr):
+            return False
+
+        if bp:
+            self._suspend_user_breakpoint(bp.clean_addr)
+
+        if not self._set_temp_breakpoint(next_addr, "Step over complete"):
+            self._restore_suspended_breakpoints()
+            return False
+
+        self._held_break_addr = None
+        self.backend.resume()
+        self.result_queue.put(('STATUS', f"Step over running to {os.path.basename(next_file)}:{next_line}"))
+        return True
 
     def _service_breakpoint_state(self):
         if not self.backend or not self.backend.is_connected():

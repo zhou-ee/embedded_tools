@@ -7,7 +7,7 @@ from workers.proc_worker import (
     CMD_UPDATE_SCOPE_TARGETS, CMD_SET_SCOPE_FREQ,
     CMD_SET_BREAKPOINT, CMD_UPDATE_BREAKPOINT, CMD_REMOVE_BREAKPOINT,
     CMD_READ_REGS_AND_STACK, CMD_CONTINUE, CMD_HALT, CMD_STEP_INTO,
-    CMD_STEP_OVER, CMD_STEP_OUT
+    CMD_STEP_OVER, CMD_STEP_OUT, CMD_UPDATE_ELF_PATH
 )
 
 
@@ -127,3 +127,6 @@ class MonitorEngine(QThread):
 
     def read_regs_and_stack(self):
         self.cmd_queue.put((CMD_READ_REGS_AND_STACK, None))
+
+    def update_elf_path(self, elf_path):
+        self.cmd_queue.put((CMD_UPDATE_ELF_PATH, elf_path))

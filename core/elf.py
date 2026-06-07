@@ -162,6 +162,35 @@ class ElfParser:
                 return filename, line
         return None, None
 
+    def get_next_line_after_pc(self, pc, current_location=None):
+        if not self.line_entries:
+            return None, None, None
+
+        pc_clean = pc & ~1
+        if current_location is None:
+            current_location = self.get_line_by_pc(pc_clean)
+        current_file, current_line = current_location or ("", 0)
+
+        func_name = self.get_function_by_pc(pc_clean)
+        func = self.get_function(func_name) if func_name else None
+        func_end = int(func.get("end", 0)) if func else 0
+
+        idx = bisect.bisect_right(self.line_entries, (pc_clean, "\xff", 999999))
+        for addr, filename, line in self.line_entries[idx:]:
+            if addr <= pc_clean or line <= 0:
+                continue
+            if func_end and addr >= func_end:
+                break
+            if not filename or filename == "unknown":
+                continue
+            if current_file and current_line and self._same_source_location(
+                filename, line, current_file, current_line
+            ):
+                continue
+            return filename, line, addr
+
+        return None, None, None
+
     def get_addr_by_line(self, filename, line):
         if not filename or not line or not self.line_addr_index:
             return None
@@ -212,6 +241,15 @@ class ElfParser:
 
     def _norm_source_path(self, filename):
         return os.path.normpath(filename).replace("\\", "/")
+
+    def _same_source_location(self, file_a, line_a, file_b, line_b):
+        if int(line_a or 0) != int(line_b or 0):
+            return False
+        a = self._norm_source_path(file_a).lower()
+        b = self._norm_source_path(file_b).lower()
+        if not a or not b:
+            return False
+        return a == b or a.endswith("/" + b) or b.endswith("/" + a)
 
     def _batch_demangle_functions(self):
         targets = [f['name'] for f in self.functions if f['name'].startswith('_Z')]

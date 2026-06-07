@@ -12,14 +12,16 @@ class ThemeManager:
         if is_dark_mode:
             window.setStyleSheet(DARK_THEME)
             if hasattr(window, 'btn_theme'):
-                window.btn_theme.setText("☀ Light Mode")
+                window.btn_theme.setText("Light")
+                window.btn_theme.setToolTip("Switch to Light Theme")
             dark_palette = QPalette()
             dark_palette.setColor(QPalette.ColorRole.Window, QColor(30, 30, 30))
             app.setPalette(dark_palette)
         else:
             window.setStyleSheet(LIGHT_THEME)
             if hasattr(window, 'btn_theme'):
-                window.btn_theme.setText("🌙 Dark Mode")
+                window.btn_theme.setText("Dark")
+                window.btn_theme.setToolTip("Switch to Dark Theme")
             app.setPalette(window.default_palette)
 
         ThemeManager.update_title_bar(window, is_dark_mode)

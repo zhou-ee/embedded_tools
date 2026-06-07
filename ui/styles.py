@@ -81,6 +81,49 @@ QPushButton#btn_monitor_active {
     font-weight: 600;
 }
 QPushButton#btn_monitor_active:hover { background-color: #ef7f88; }
+QFrame#DebugPanel {
+    background-color: #21252b;
+    border-top: 1px solid #3a3f4b;
+}
+QLabel#DebugToolTitle {
+    color: #9da5b4;
+    font-weight: 600;
+    padding: 0 6px 0 2px;
+}
+QPushButton#IconToolButton,
+QPushButton#IconToolButtonWarn,
+QPushButton#IconToolButtonAccent {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0;
+    color: #abb2bf;
+    font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
+    font-size: 13pt;
+    font-weight: 600;
+}
+QPushButton#IconToolButton:hover {
+    background-color: #2c313a;
+    border-color: #3e4451;
+    color: #61afef;
+}
+QPushButton#IconToolButtonWarn:hover {
+    background-color: #35272d;
+    border-color: #e06c75;
+    color: #e06c75;
+}
+QPushButton#IconToolButtonAccent:hover {
+    background-color: #26344d;
+    border-color: #528bff;
+    color: #80aaff;
+}
+QPushButton#IconToolButton:disabled,
+QPushButton#IconToolButtonWarn:disabled,
+QPushButton#IconToolButtonAccent:disabled {
+    color: #4b5363;
+    background-color: transparent;
+    border-color: transparent;
+}
 
 QLineEdit, QComboBox {
     background-color: #1f2329;
@@ -157,6 +200,22 @@ QHeaderView::section {
     padding: 5px 7px;
     font-weight: 600;
 }
+QLabel#ScopeSectionLabel {
+    color: #d7dae0;
+    font-weight: 600;
+    padding: 2px 0;
+}
+QPushButton#ScopeRemoveButton {
+    color: #e06c75;
+    background-color: transparent;
+    border: 1px solid #5a3038;
+    padding: 3px 8px;
+}
+QPushButton#ScopeRemoveButton:hover {
+    color: #ffffff;
+    background-color: #5a3038;
+    border-color: #e06c75;
+}
 
 QPlainTextEdit {
     background-color: #282c34;
@@ -182,10 +241,13 @@ QSplitter::handle {
     background-color: #3a3f4b;
 }
 QSplitter::handle:horizontal {
-    width: 1px;
+    width: 6px;
 }
 QSplitter::handle:vertical {
-    height: 1px;
+    height: 6px;
+}
+QSplitter::handle:hover {
+    background-color: #528bff;
 }
 
 QMenu {
@@ -290,6 +352,22 @@ QHeaderView::section {
     padding: 5px 7px;
     font-weight: 600;
 }
+QLabel#ScopeSectionLabel {
+    color: #111827;
+    font-weight: 600;
+    padding: 2px 0;
+}
+QPushButton#ScopeRemoveButton {
+    color: #dc2626;
+    background-color: #fff7f7;
+    border: 1px solid #fecaca;
+    padding: 3px 8px;
+}
+QPushButton#ScopeRemoveButton:hover {
+    color: #ffffff;
+    background-color: #dc2626;
+    border-color: #dc2626;
+}
 QPlainTextEdit {
     background-color: #ffffff;
     color: #2b2f36;
@@ -331,4 +409,47 @@ QPushButton#btn_halt { background-color: #8b5cf6; color: white; border: none; fo
 QPushButton#btn_debug { background-color: #eef4ff; color: #2563eb; border: 1px solid #bfdbfe; font-weight: 600; }
 QPushButton#btn_monitor { background-color: transparent; color: #dc2626; border: 1px solid #dc2626; font-weight: 600; }
 QPushButton#btn_monitor_active { background-color: #dc2626; color: white; border: none; font-weight: 600; }
+QFrame#DebugPanel {
+    background-color: #ffffff;
+    border-top: 1px solid #d8dde8;
+}
+QLabel#DebugToolTitle {
+    color: #4b5565;
+    font-weight: 600;
+    padding: 0 6px 0 2px;
+}
+QPushButton#IconToolButton,
+QPushButton#IconToolButtonWarn,
+QPushButton#IconToolButtonAccent {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0;
+    color: #4b5565;
+    font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
+    font-size: 13pt;
+    font-weight: 600;
+}
+QPushButton#IconToolButton:hover {
+    background-color: #eef4ff;
+    border-color: #bfdbfe;
+    color: #2563eb;
+}
+QPushButton#IconToolButtonWarn:hover {
+    background-color: #fff7f7;
+    border-color: #fecaca;
+    color: #dc2626;
+}
+QPushButton#IconToolButtonAccent:hover {
+    background-color: #eef4ff;
+    border-color: #bfdbfe;
+    color: #2563eb;
+}
+QPushButton#IconToolButton:disabled,
+QPushButton#IconToolButtonWarn:disabled,
+QPushButton#IconToolButtonAccent:disabled {
+    color: #c2c8d1;
+    background-color: transparent;
+    border-color: transparent;
+}
 """
