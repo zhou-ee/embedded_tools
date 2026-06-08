@@ -58,6 +58,25 @@ QTabWidget#ToolWindowTabs::pane {
 QTreeWidget#WatchToolWindow {
     border-left: 1px solid #3a3f4b;
 }
+QWidget#ToolWindowFrame {
+    background-color: #21252b;
+}
+QFrame#ToolWindowHeader {
+    background-color: #21252b;
+    border-bottom: 1px solid #303642;
+    min-height: 28px;
+}
+QFrame#ToolWindowHeader:hover {
+    background-color: #262b33;
+}
+QLabel#ToolWindowTitle {
+    color: #abb2bf;
+    font-weight: 600;
+    padding: 0;
+}
+QLabel#ToolWindowIcon {
+    color: #61afef;
+}
 
 QLabel {
     color: #abb2bf;
@@ -358,6 +377,34 @@ QTreeWidget::item:selected, QTreeView::item:selected {
     background-color: #353b45;
     color: #d7dae0;
 }
+QWidget#TerminalPanel {
+    background-color: #1f2329;
+}
+QPlainTextEdit#TerminalOutput {
+    background-color: #1b1f25;
+    color: #d7dae0;
+    border: 1px solid #303642;
+    border-left: none;
+    border-right: none;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+}
+QLineEdit#TerminalInput {
+    background-color: #21252b;
+    color: #d7dae0;
+    border: 1px solid #3a3f4b;
+    border-radius: 4px;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+}
+QLabel#TerminalPrompt {
+    color: #61afef;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+    font-weight: 600;
+}
+QLabel#TerminalCwdLabel {
+    color: #7f848e;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+    font-size: 9pt;
+}
 QHeaderView::section {
     background-color: #252a32;
     color: #9da5b4;
@@ -626,6 +673,25 @@ QTabWidget#ToolWindowTabs::pane {
 QTreeWidget#WatchToolWindow {
     border-left: 1px solid #d8dde8;
 }
+QWidget#ToolWindowFrame {
+    background-color: #ffffff;
+}
+QFrame#ToolWindowHeader {
+    background-color: #ffffff;
+    border-bottom: 1px solid #d8dde8;
+    min-height: 28px;
+}
+QFrame#ToolWindowHeader:hover {
+    background-color: #f3f6fb;
+}
+QLabel#ToolWindowTitle {
+    color: #334155;
+    font-weight: 600;
+    padding: 0;
+}
+QLabel#ToolWindowIcon {
+    color: #2563eb;
+}
 QPushButton {
     background-color: #ffffff;
     border: 1px solid #cbd2df;
@@ -693,6 +759,34 @@ QTreeWidget, QTreeView, QTableWidget {
     color: #2b2f36;
     outline: none;
     selection-background-color: #dbe8ff;
+}
+QWidget#TerminalPanel {
+    background-color: #eef1f6;
+}
+QPlainTextEdit#TerminalOutput {
+    background-color: #ffffff;
+    color: #111827;
+    border: 1px solid #d8dde8;
+    border-left: none;
+    border-right: none;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+}
+QLineEdit#TerminalInput {
+    background-color: #ffffff;
+    color: #111827;
+    border: 1px solid #cbd2df;
+    border-radius: 4px;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+}
+QLabel#TerminalPrompt {
+    color: #2563eb;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+    font-weight: 600;
+}
+QLabel#TerminalCwdLabel {
+    color: #6b7280;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+    font-size: 9pt;
 }
 QHeaderView::section {
     background-color: #eef1f6;

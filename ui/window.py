@@ -11,9 +11,9 @@ from PyQt6.QtWidgets import (
     QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
     QAbstractItemView, QInputDialog, QDialog, QDialogButtonBox, QApplication,
     QComboBox, QLabel, QFrame, QTabWidget, QTabBar, QSpacerItem, QSizePolicy,
-    QPlainTextEdit, QTreeView, QMenu, QTextEdit, QCheckBox
+    QPlainTextEdit, QTreeView, QMenu, QTextEdit, QCheckBox, QFileIconProvider
 )
-from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression, QRect, QRectF, QSize, QPoint, QPointF, pyqtSignal, QEvent
+from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression, QRect, QRectF, QSize, QPoint, QPointF, pyqtSignal, QEvent, QProcess
 from PyQt6.QtGui import QKeySequence, QShortcut, QSyntaxHighlighter, \
     QTextCharFormat, QColor, QFont, QFileSystemModel, QPainter, QTextFormat, QPolygonF, \
     QFontDatabase, QTextCursor, QIcon, QPen
@@ -1021,19 +1021,289 @@ class FloatingEditorDialog(QDialog):
         event.accept()
 
 
+class FloatingToolDialog(QDialog):
+    def __init__(self, owner, tool_id, frame, title, previous_area=None):
+        super().__init__(owner)
+        self.owner = owner
+        self.tool_id = tool_id
+        self.frame = frame
+        self.title = title
+        self.previous_area = previous_area
+        self._restoring = False
+
+        self.setWindowTitle(title)
+        self.resize(420, 620)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(frame)
+
+    def closeEvent(self, event):
+        if not self._restoring and self.owner and not getattr(self.owner, "_closing", False):
+            self.owner.restore_floating_tool_window(self)
+        event.accept()
+
+
+class ProjectFileIconProvider(QFileIconProvider):
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+        self._cache = {}
+
+    def clear_cache(self):
+        self._cache.clear()
+
+    def icon(self, info):
+        try:
+            if info.isDir():
+                return self._icon("folder", "#d19a66")
+            name = info.fileName()
+            suffix = info.suffix().lower()
+        except Exception:
+            return super().icon(info)
+
+        lower_name = name.lower()
+        if lower_name == "cmakelists.txt":
+            return self._icon("cmake", "#61afef")
+        if suffix in {"c", "cc", "cpp", "cxx"}:
+            return self._icon("source", "#7fd88f")
+        if suffix in {"h", "hh", "hpp", "hxx"}:
+            return self._icon("header", "#56b6c2")
+        if suffix in {"s", "asm"}:
+            return self._icon("asm", "#c678dd")
+        if suffix in {"cmake"}:
+            return self._icon("cmake", "#61afef")
+        if suffix in {"ld", "lds"}:
+            return self._icon("linker", "#e5c07b")
+        if suffix in {"svd"}:
+            return self._icon("peripheral", "#c678dd")
+        if suffix in {"ioc"}:
+            return self._icon("chip", "#98c379")
+        if suffix in {"json"}:
+            return self._icon("json", "#e5c07b")
+        if suffix in {"elf", "hex", "bin", "map"}:
+            return self._icon("binary", "#abb2bf")
+        if suffix in {"md", "txt", "log"}:
+            return self._icon("text", "#abb2bf")
+        return self._icon("file", "#9da5b4") or super().icon(info)
+
+    def _icon(self, kind, color):
+        dark = bool(getattr(self.owner, "is_dark_mode", True))
+        key = (kind, color, dark)
+        if key in self._cache:
+            return self._cache[key]
+        icon = self.owner._make_library_icon(kind, color=color)
+        if icon.isNull():
+            icon = super().icon(QFileIconProvider.IconType.File)
+        self._cache[key] = icon
+        return icon
+
+
+class TerminalPanel(QWidget):
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+        self.process = None
+        self.cwd = owner.project_dir or os.path.expanduser("~")
+        self.setObjectName("TerminalPanel")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        toolbar = QHBoxLayout()
+        toolbar.setContentsMargins(6, 4, 6, 4)
+        toolbar.setSpacing(5)
+        title = QLabel("Terminal")
+        title.setObjectName("DebugToolTitle")
+        toolbar.addWidget(title)
+        self.lbl_cwd = QLabel(self.cwd)
+        self.lbl_cwd.setObjectName("TerminalCwdLabel")
+        toolbar.addWidget(self.lbl_cwd, 1)
+        self.btn_restart = owner._make_icon_button("", "Restart terminal", self.restart_shell, size=24, icon_kind="reset")
+        toolbar.addWidget(self.btn_restart)
+        self.btn_clear = owner._make_icon_button("", "Clear terminal", self.clear_terminal, size=24, icon_kind="clear")
+        toolbar.addWidget(self.btn_clear)
+        self.btn_stop = owner._make_icon_button("", "Stop terminal", self.stop_shell, "IconToolButtonWarn", size=24, icon_kind="stop", warn=True)
+        toolbar.addWidget(self.btn_stop)
+        layout.addLayout(toolbar)
+
+        self.output = QPlainTextEdit()
+        self.output.setObjectName("TerminalOutput")
+        self.output.setReadOnly(True)
+        self.output.setFont(create_code_font(10))
+        self.output.setMaximumBlockCount(6000)
+        layout.addWidget(self.output, 1)
+
+        input_row = QHBoxLayout()
+        input_row.setContentsMargins(6, 4, 6, 6)
+        input_row.setSpacing(6)
+        prompt = QLabel(">")
+        prompt.setObjectName("TerminalPrompt")
+        input_row.addWidget(prompt)
+        self.input = QLineEdit()
+        self.input.setObjectName("TerminalInput")
+        self.input.returnPressed.connect(self.send_current_line)
+        input_row.addWidget(self.input, 1)
+        layout.addLayout(input_row)
+
+        self.restart_shell()
+
+    def set_working_directory(self, path):
+        if path:
+            self.cwd = os.path.normpath(path)
+            self.lbl_cwd.setText(self.cwd)
+            self.restart_shell()
+
+    def shell_program(self):
+        if os.name == "nt":
+            powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+            if powershell:
+                return powershell, ["-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass"]
+            return os.environ.get("COMSPEC", "cmd.exe"), ["/K"]
+        shell = os.environ.get("SHELL", "/bin/sh")
+        return shell, ["-i"]
+
+    def restart_shell(self):
+        self.stop_shell()
+        self.process = QProcess(self)
+        self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.process.readyReadStandardOutput.connect(self.read_process_output)
+        self.process.finished.connect(self.on_process_finished)
+        self.process.setWorkingDirectory(self.cwd if os.path.isdir(self.cwd) else os.path.expanduser("~"))
+        program, args = self.shell_program()
+        self.append_text(f"\n--- Terminal started: {program} ---\n")
+        self.process.start(program, args)
+
+    def stop_shell(self):
+        if self.process is None:
+            return
+        if self.process.state() != QProcess.ProcessState.NotRunning:
+            self.process.terminate()
+            if not self.process.waitForFinished(1000):
+                self.process.kill()
+                self.process.waitForFinished(1000)
+        self.process.deleteLater()
+        self.process = None
+
+    def clear_terminal(self):
+        self.output.clear()
+
+    def append_text(self, text):
+        self.output.moveCursor(QTextCursor.MoveOperation.End)
+        self.output.insertPlainText(str(text))
+        self.output.moveCursor(QTextCursor.MoveOperation.End)
+
+    def read_process_output(self):
+        if self.process is None:
+            return
+        data = bytes(self.process.readAllStandardOutput())
+        if data:
+            self.append_text(data.decode("utf-8", errors="replace"))
+
+    def send_current_line(self):
+        text = self.input.text()
+        self.input.clear()
+        if self.process is None or self.process.state() == QProcess.ProcessState.NotRunning:
+            self.restart_shell()
+        if self.process is not None:
+            self.process.write((text + "\r\n").encode("utf-8", errors="replace"))
+
+    def on_process_finished(self, *args):
+        self.append_text("\n--- Terminal exited ---\n")
+
+
+class ToolWindowFrame(QWidget):
+    def __init__(self, owner, tool_id, title, content, icon_kind=None):
+        super().__init__()
+        self.owner = owner
+        self.tool_id = tool_id
+        self.title = title
+        self.content = content
+        self.setObjectName("ToolWindowFrame")
+        self.setProperty("toolWindowId", tool_id)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        self.header = QFrame()
+        self.header.setObjectName("ToolWindowHeader")
+        self.header.setProperty("toolWindowId", tool_id)
+        self.header.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.header.customContextMenuRequested.connect(
+            lambda pos, tid=tool_id: owner.show_tool_window_menu(tid, pos)
+        )
+        header_layout = QHBoxLayout(self.header)
+        header_layout.setContentsMargins(8, 3, 5, 3)
+        header_layout.setSpacing(6)
+
+        self.icon_label = QLabel("")
+        self.icon_label.setObjectName("ToolWindowIcon")
+        self.icon_label.setProperty("toolWindowId", tool_id)
+        self.icon_label.setFixedWidth(18)
+        if icon_kind:
+            icon = owner._make_library_icon(icon_kind, accent=True)
+            if not icon.isNull():
+                self.icon_label.setPixmap(icon.pixmap(QSize(15, 15)))
+            else:
+                self.icon_label.setText(owner._unicode_icon_text(icon_kind))
+        header_layout.addWidget(self.icon_label)
+
+        self.title_label = QLabel(title)
+        self.title_label.setObjectName("ToolWindowTitle")
+        self.title_label.setProperty("toolWindowId", tool_id)
+        self.title_label.setCursor(Qt.CursorShape.SizeAllCursor)
+        header_layout.addWidget(self.title_label, 1)
+
+        self.btn_float = owner._make_icon_button(
+            "", "Pop out tool window",
+            lambda checked=False, tid=tool_id: owner.move_tool_window_to_zone(tid, "floating"),
+            size=22,
+            icon_kind="float",
+        )
+        header_layout.addWidget(self.btn_float)
+
+        self.btn_close = owner._make_icon_button(
+            "", "Hide tool window",
+            lambda checked=False, tid=tool_id: owner.hide_tool_window(tid),
+            object_name="IconToolButtonWarn",
+            size=22,
+            icon_kind="close",
+            warn=True,
+        )
+        header_layout.addWidget(self.btn_close)
+
+        layout.addWidget(self.header)
+        layout.addWidget(content, 1)
+
+    def refresh_icon(self):
+        record = self.owner.tool_windows.get(self.tool_id, {}) if self.owner else {}
+        icon_kind = record.get("icon_kind")
+        if not icon_kind:
+            return
+        icon = self.owner._make_library_icon(icon_kind, accent=True)
+        if not icon.isNull():
+            self.icon_label.setText("")
+            self.icon_label.setPixmap(icon.pixmap(QSize(15, 15)))
+
+
 class DebugDropOverlay(QWidget):
     def __init__(self, owner, parent=None):
         super().__init__(parent)
         self.owner = owner
         self.zone = None
         self.zone_rects = {}
+        self.labels = {}
         self.setObjectName("DebugDropOverlay")
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.hide()
 
-    def set_drop_state(self, zone, zone_rects):
+    def set_drop_state(self, zone, zone_rects, labels=None):
         self.zone = zone
         self.zone_rects = dict(zone_rects or {})
+        self.labels = dict(labels or {})
         self.update()
 
     def paintEvent(self, event):
@@ -1055,6 +1325,8 @@ class DebugDropOverlay(QWidget):
             "center": "Move Here",
             "floating": "Pop Out",
         }
+        if self.labels:
+            label_map.update(self.labels)
         for zone, rect in self.zone_rects.items():
             if rect.isNull() or rect.width() < 8 or rect.height() < 8:
                 continue
@@ -1118,6 +1390,9 @@ class DebuggerWindow(QMainWindow):
         self._last_right_tool_width = 300
         self._debug_tab_drag = None
         self._debug_drop_overlay = None
+        self.tool_windows = {}
+        self.tool_floating_dialogs = []
+        self._tool_window_drag = None
 
         self.scope_data_queue = multiprocessing.Queue()
         self.scope_cmd_queue = multiprocessing.Queue()
@@ -1208,6 +1483,8 @@ class DebuggerWindow(QMainWindow):
         return False
 
     def eventFilter(self, obj, event):
+        if self._handle_tool_window_drag_event(obj, event):
+            return True
         if self._handle_editor_tab_drag_event(obj, event):
             return True
         if self._handle_debug_tab_drag_event(obj, event):
@@ -1371,7 +1648,7 @@ class DebuggerWindow(QMainWindow):
         parent = self.centralWidget() or self
         local = parent.mapFromGlobal(global_pos)
         rects = self._debug_drop_zone_rects()
-        for zone in ("left", "right", "top", "bottom", "center", "floating"):
+        for zone in ("floating", "left", "right", "top", "bottom", "center"):
             if rects.get(zone, QRect()).contains(local):
                 return zone
         return "floating"
@@ -1514,7 +1791,7 @@ class DebuggerWindow(QMainWindow):
         parent = self.centralWidget() or self
         local = parent.mapFromGlobal(global_pos)
         rects = self._editor_drop_zone_rects()
-        for zone in ("left", "right", "top", "bottom", "center", "floating"):
+        for zone in ("floating", "left", "right", "top", "bottom", "center"):
             if rects.get(zone, QRect()).contains(local):
                 return zone
         return "floating"
@@ -1675,10 +1952,22 @@ class DebuggerWindow(QMainWindow):
     def _icon_library_name(self, kind):
         return {
             "project": "msc.folder",
+            "folder": "msc.folder",
+            "file": "msc.file",
+            "source": "msc.file-code",
+            "header": "msc.symbol-struct",
+            "asm": "msc.file-binary",
+            "cmake": "msc.settings-gear",
+            "linker": "msc.link",
+            "chip": "msc.circuit-board",
+            "json": "msc.json",
+            "binary": "msc.file-binary",
+            "text": "msc.note",
             "symbols": "msc.list-tree",
             "watch": "msc.eye-watch",
             "peripheral": "msc.chip",
             "debug": "msc.debug-alt",
+            "terminal": "msc.terminal",
             "build": "msc.tools",
             "flash": "msc.cloud-download",
             "start": "msc.debug-start",
@@ -1702,15 +1991,28 @@ class DebuggerWindow(QMainWindow):
             "minimize": "msc.chrome-minimize",
             "maximize": "msc.chrome-maximize",
             "close": "msc.chrome-close",
+            "clear": "msc.clear-all",
         }.get(str(kind))
 
     def _font_icon_text(self, kind):
         return {
             "project": "\uE838",
+            "folder": "\uE838",
+            "file": "\uE7C3",
+            "source": "\uE943",
+            "header": "\uE943",
+            "asm": "\uE7C3",
+            "cmake": "\uE713",
+            "linker": "\uE71B",
+            "chip": "\uE964",
+            "json": "\uE943",
+            "binary": "\uE7C3",
+            "text": "\uE7C3",
             "symbols": "\uE8FD",
             "watch": "\uE890",
             "peripheral": "\uE772",
             "debug": "\uE756",
+            "terminal": "\uE756",
             "build": "\uE90F",
             "flash": "\uE945",
             "start": "\uE768",
@@ -1734,15 +2036,28 @@ class DebuggerWindow(QMainWindow):
             "minimize": "\uE738",
             "maximize": "\uE740",
             "close": "\uE711",
+            "clear": "\uE894",
         }.get(str(kind), "")
 
     def _unicode_icon_text(self, kind):
         return {
             "project": "▰",
+            "folder": "▰",
+            "file": "□",
+            "source": "{}",
+            "header": "H",
+            "asm": "A",
+            "cmake": "⚙",
+            "linker": "↔",
+            "chip": "▣",
+            "json": "{}",
+            "binary": "□",
+            "text": "T",
             "symbols": "☷",
             "watch": "◉",
             "peripheral": "▣",
             "debug": "▷",
+            "terminal": ">_",
             "build": "⚒",
             "flash": "⚡",
             "start": "▶",
@@ -1766,6 +2081,7 @@ class DebuggerWindow(QMainWindow):
             "minimize": "−",
             "maximize": "□",
             "close": "×",
+            "clear": "⌫",
         }.get(str(kind), "")
 
     def _apply_icon_text_font(self, btn, logical_size, use_icon_font):
@@ -1821,6 +2137,15 @@ class DebuggerWindow(QMainWindow):
             btn_monitor.setProperty("iconColor", "#ffffff")
         for btn in self.findChildren(QPushButton):
             self._apply_button_icon(btn)
+        for record in getattr(self, "tool_windows", {}).values():
+            frame = record.get("frame")
+            if hasattr(frame, "refresh_icon"):
+                frame.refresh_icon()
+        provider = getattr(self, "project_icon_provider", None)
+        if provider is not None:
+            provider.clear_cache()
+        if hasattr(self, "tree_files"):
+            self.tree_files.viewport().update()
 
     def _sync_theme_button_icon(self):
         btn = getattr(self, "btn_theme", None)
@@ -2278,6 +2603,19 @@ class DebuggerWindow(QMainWindow):
         tab = self._take_debug_tab(pane, index)
         if not tab:
             return
+        tool_id = self._tool_window_id_for_frame(tab.get("widget"))
+        if tool_id:
+            record = self.tool_windows.get(tool_id)
+            if record:
+                record["area"] = "hidden"
+                record["tab_widget"] = None
+                record["debug_pane"] = None
+                record["dialog"] = None
+            tab["widget"].setParent(None)
+            self._remove_debug_pane_if_empty(pane)
+            self.update_activity_buttons()
+            self.statusBar().showMessage(f"Hidden tool window: {tab['title']}", 2000)
+            return
         self.closed_debug_tabs.append(tab)
         self._remove_debug_pane_if_empty(pane)
         self.statusBar().showMessage(f"Closed debug view: {tab['title']}", 2000)
@@ -2417,36 +2755,173 @@ class DebuggerWindow(QMainWindow):
         total = max(300, self.middle_splitter.height())
         self.middle_splitter.setSizes([max(1, total - self.debug_panel.minimumHeight()), self.debug_panel.minimumHeight()])
 
-    def update_editor_container_minimum_height(self):
-        if not hasattr(self, "editor_container"):
-            return
-        line_height = max(16, create_code_font(self.editor_font_size).pointSize() + 8)
-        self.editor_container.setMinimumHeight(max(84, line_height * 3 + 42))
+    def _tool_window_drag_id_from_object(self, obj):
+        widget = self._widget_from_event_object(obj)
+        if isinstance(widget, QPushButton):
+            if widget.objectName() == "ActivityButton":
+                tool_id = widget.property("toolWindowId")
+                return str(tool_id) if tool_id else None
+            return None
+        while widget:
+            name = widget.objectName()
+            if name in {"ToolWindowHeader", "ToolWindowTitle", "ToolWindowIcon"}:
+                tool_id = widget.property("toolWindowId")
+                if tool_id:
+                    return str(tool_id)
+            widget = widget.parentWidget()
+        return None
 
-    def update_activity_buttons(self):
-        if hasattr(self, "btn_activity_project") and hasattr(self, "left_tabs"):
-            self.btn_activity_project.setChecked(
-                self.left_tabs.isVisible() and self.left_tabs.currentIndex() == 0
-            )
-        if hasattr(self, "btn_activity_symbols") and hasattr(self, "left_tabs"):
-            self.btn_activity_symbols.setChecked(
-                self.left_tabs.isVisible() and self.left_tabs.currentIndex() == 1
-            )
-        if hasattr(self, "btn_activity_watch") and hasattr(self, "right_tool_tabs"):
-            self.btn_activity_watch.setChecked(
-                self.right_tool_tabs.isVisible() and self.right_tool_tabs.currentIndex() == 0
-            )
-        if hasattr(self, "btn_activity_svd") and hasattr(self, "right_tool_tabs"):
-            self.btn_activity_svd.setChecked(
-                self.right_tool_tabs.isVisible() and self.right_tool_tabs.currentIndex() == 1
-            )
-        if hasattr(self, "btn_activity_debug") and hasattr(self, "debug_panel"):
-            self.btn_activity_debug.setChecked(self.debug_panel.isVisible())
+    def _handle_tool_window_drag_event(self, obj, event):
+        event_type = event.type()
+        if event_type == QEvent.Type.MouseButtonPress:
+            if event.button() != Qt.MouseButton.LeftButton:
+                return False
+            tool_id = self._tool_window_drag_id_from_object(obj)
+            if not tool_id or tool_id not in self.tool_windows:
+                return False
+            self._tool_window_drag = {
+                "tool_id": tool_id,
+                "press_global": self._event_global_pos(event),
+                "active": False,
+                "zone": "floating",
+            }
+            return False
 
-    def show_left_tool_window(self, tab_index=0):
+        state = self._tool_window_drag
+        if not state:
+            return False
+
+        if event_type == QEvent.Type.MouseMove:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._tool_window_drag = None
+                self._hide_debug_drop_overlay()
+                return False
+            global_pos = self._event_global_pos(event)
+            if not state.get("active"):
+                if (global_pos - state["press_global"]).manhattanLength() < QApplication.startDragDistance():
+                    return False
+                state["active"] = True
+            self._update_tool_drop_overlay(global_pos)
+            event.accept()
+            return True
+
+        if event_type == QEvent.Type.MouseButtonRelease:
+            if event.button() != Qt.MouseButton.LeftButton:
+                return False
+            global_pos = self._event_global_pos(event)
+            active = bool(state.get("active"))
+            tool_id = state.get("tool_id")
+            zone = state.get("zone", "floating")
+            self._tool_window_drag = None
+            self._hide_debug_drop_overlay()
+            if active and tool_id:
+                self.move_tool_window_to_zone(tool_id, zone, global_pos)
+                event.accept()
+                return True
+            return False
+
+        return False
+
+    def _tool_drop_zone_rects(self):
+        parent = self.centralWidget() or self
+        parent_rect = parent.rect()
+        target = parent_rect.adjusted(14, 14, -14, -14)
+        if target.width() < 200 or target.height() < 160:
+            target = parent_rect.adjusted(8, 8, -8, -8)
+
+        side_w = max(92, min(190, target.width() // 5))
+        band_h = max(64, min(130, target.height() // 5))
+        left = QRect(target.left(), target.top(), side_w, target.height())
+        right = QRect(target.right() - side_w + 1, target.top(), side_w, target.height())
+        top = QRect(
+            target.left() + side_w,
+            target.top(),
+            max(1, target.width() - side_w * 2),
+            band_h
+        )
+        bottom = QRect(
+            target.left() + side_w,
+            target.bottom() - band_h + 1,
+            max(1, target.width() - side_w * 2),
+            band_h
+        )
+        center = QRect(
+            target.left() + side_w,
+            target.top() + band_h,
+            max(1, target.width() - side_w * 2),
+            max(1, target.height() - band_h * 2)
+        )
+        floating = QRect(parent_rect.right() - 176, parent_rect.top() + 18, 156, 56)
+        return {
+            "left": left,
+            "right": right,
+            "top": top,
+            "bottom": bottom,
+            "center": center,
+            "floating": floating,
+        }
+
+    def _tool_drop_zone_at(self, global_pos):
+        parent = self.centralWidget() or self
+        local = parent.mapFromGlobal(global_pos)
+        rects = self._tool_drop_zone_rects()
+        if not parent.rect().contains(local):
+            return "floating"
+        for zone in ("floating", "left", "right", "top", "bottom", "center"):
+            if rects.get(zone, QRect()).contains(local):
+                return zone
+        return "floating"
+
+    def _update_tool_drop_overlay(self, global_pos):
+        overlay = self._ensure_debug_drop_overlay()
+        rects = self._tool_drop_zone_rects()
+        zone = self._tool_drop_zone_at(global_pos)
+        if self._tool_window_drag is not None:
+            self._tool_window_drag["zone"] = zone
+        overlay.set_drop_state(zone, rects, {
+            "left": "Dock Left",
+            "right": "Dock Right",
+            "top": "Dock Debug",
+            "bottom": "Dock Bottom",
+            "center": "Dock Debug",
+            "floating": "Pop Out",
+        })
+        overlay.show()
+
+    def register_tool_window(self, tool_id, title, content, icon_kind, area):
+        frame = ToolWindowFrame(self, tool_id, title, content, icon_kind)
+        self.tool_windows[tool_id] = {
+            "id": tool_id,
+            "title": title,
+            "frame": frame,
+            "content": content,
+            "icon_kind": icon_kind,
+            "default_area": area,
+            "area": "hidden",
+            "last_area": area,
+            "tab_widget": None,
+            "debug_pane": None,
+            "dialog": None,
+        }
+        self._dock_tool_window_to_area(tool_id, area, skip_remove=True, activate=False)
+        return frame
+
+    def _tool_window_id_for_frame(self, frame):
+        for tool_id, record in self.tool_windows.items():
+            if record.get("frame") is frame:
+                return tool_id
+        return None
+
+    def _side_tabs_for_area(self, area):
+        if area == "left":
+            return getattr(self, "left_tabs", None)
+        if area == "right":
+            return getattr(self, "right_tool_tabs", None)
+        return None
+
+    def _expand_left_tool_area(self):
         if not hasattr(self, "left_tabs"):
             return
-        self.left_tabs.setCurrentIndex(max(0, min(int(tab_index), self.left_tabs.count() - 1)))
         self.left_tabs.show()
         sizes = self.main_splitter.sizes()
         if len(sizes) >= 4 and sizes[1] <= 12:
@@ -2457,6 +2932,295 @@ class DebuggerWindow(QMainWindow):
         elif len(sizes) >= 3 and sizes[1] <= 12:
             total = max(900, sum(sizes))
             self.main_splitter.setSizes([44, 260, max(300, total - 304)])
+
+    def _expand_right_tool_area(self):
+        if not hasattr(self, "right_tool_tabs"):
+            return
+        self.right_tool_tabs.show()
+        sizes = self.right_splitter.sizes()
+        if len(sizes) >= 2 and sizes[1] <= 12:
+            total = max(700, sum(sizes))
+            width = max(220, min(int(self._last_right_tool_width or 300), max(220, total - 320)))
+            self.right_splitter.setSizes([max(320, total - width), width])
+
+    def _remove_tool_window_from_container(self, tool_id):
+        record = self.tool_windows.get(tool_id)
+        if not record:
+            return
+        frame = record.get("frame")
+        area = record.get("area")
+
+        if area in {"left", "right"}:
+            tabs = record.get("tab_widget") or self._side_tabs_for_area(area)
+            if tabs is not None:
+                index = tabs.indexOf(frame)
+                if index >= 0:
+                    tabs.removeTab(index)
+                if tabs.count() <= 0:
+                    tabs.hide()
+        elif area in {"bottom", "top", "center", "debug"}:
+            for pane in list(self.debug_panes):
+                index = pane.indexOf(frame)
+                if index >= 0:
+                    pane.removeTab(index)
+                    self._remove_debug_pane_if_empty(pane)
+                    break
+        elif area == "floating":
+            dialog = record.get("dialog")
+            if dialog is not None:
+                dialog._restoring = True
+                if dialog.layout() and frame is not None:
+                    dialog.layout().removeWidget(frame)
+                dialog.frame = None
+                if dialog in self.tool_floating_dialogs:
+                    self.tool_floating_dialogs.remove(dialog)
+                dialog.close()
+                dialog.deleteLater()
+
+        if frame is not None:
+            frame.setParent(None)
+        record["tab_widget"] = None
+        record["debug_pane"] = None
+        record["dialog"] = None
+
+    def _dock_tool_window_to_side(self, tool_id, area, skip_remove=False, activate=True):
+        record = self.tool_windows.get(tool_id)
+        tabs = self._side_tabs_for_area(area)
+        if not record or tabs is None:
+            return
+        frame = record["frame"]
+        if not skip_remove:
+            self._remove_tool_window_from_container(tool_id)
+        was_empty = tabs.count() <= 0
+        if tabs.indexOf(frame) < 0:
+            tabs.addTab(frame, record["title"])
+        if activate or was_empty:
+            tabs.setCurrentWidget(frame)
+        record["area"] = area
+        record["last_area"] = area
+        record["tab_widget"] = tabs
+        record["debug_pane"] = None
+        record["dialog"] = None
+        if activate:
+            if area == "left":
+                self._expand_left_tool_area()
+            else:
+                self._expand_right_tool_area()
+        self.update_activity_buttons()
+
+    def _dock_tool_window_to_debug(self, tool_id, area="bottom", skip_remove=False, activate=True):
+        record = self.tool_windows.get(tool_id)
+        if not record:
+            return
+        frame = record["frame"]
+        if not skip_remove:
+            self._remove_tool_window_from_container(tool_id)
+        pane = self.current_debug_pane()
+        if pane is None:
+            pane = self._create_debug_tab_pane()
+            self.debug_root_splitter.addWidget(pane)
+        if pane.indexOf(frame) < 0:
+            self.add_debug_tab(frame, record["title"], pane)
+        pane.setCurrentWidget(frame)
+        record["area"] = area
+        record["last_area"] = area
+        record["tab_widget"] = None
+        record["debug_pane"] = pane
+        record["dialog"] = None
+        if activate:
+            self.show_debug_tool_window()
+            self.activate_debug_widget(frame)
+        self.update_activity_buttons()
+
+    def _float_tool_window(self, tool_id, skip_remove=False):
+        record = self.tool_windows.get(tool_id)
+        if not record:
+            return
+        frame = record["frame"]
+        previous_area = record.get("area")
+        if previous_area in {"hidden", "floating"}:
+            previous_area = record.get("last_area") or record.get("default_area")
+        if not skip_remove:
+            self._remove_tool_window_from_container(tool_id)
+        dialog = FloatingToolDialog(self, tool_id, frame, record["title"], previous_area=previous_area)
+        self.tool_floating_dialogs.append(dialog)
+        record["area"] = "floating"
+        record["dialog"] = dialog
+        record["tab_widget"] = None
+        record["debug_pane"] = None
+        if previous_area not in {"floating", "hidden", None}:
+            record["last_area"] = previous_area
+        dialog.show()
+        self.update_activity_buttons()
+
+    def _dock_tool_window_to_area(self, tool_id, area, skip_remove=False, activate=True):
+        area = area if area in {"left", "right", "bottom", "top", "center", "debug", "floating"} else "floating"
+        if area in {"left", "right"}:
+            self._dock_tool_window_to_side(tool_id, area, skip_remove=skip_remove, activate=activate)
+        elif area == "floating":
+            self._float_tool_window(tool_id, skip_remove=skip_remove)
+        else:
+            self._dock_tool_window_to_debug(tool_id, area=area, skip_remove=skip_remove, activate=activate)
+
+    def move_tool_window_to_zone(self, tool_id, zone, global_pos=None):
+        if tool_id not in self.tool_windows:
+            return
+        zone_to_area = {
+            "left": "left",
+            "right": "right",
+            "top": "bottom",
+            "bottom": "bottom",
+            "center": "bottom",
+            "floating": "floating",
+        }
+        self._dock_tool_window_to_area(tool_id, zone_to_area.get(zone, "floating"))
+
+    def restore_floating_tool_window(self, dialog):
+        tool_id = getattr(dialog, "tool_id", None)
+        record = self.tool_windows.get(tool_id)
+        frame = getattr(dialog, "frame", None)
+        if not record or frame is None:
+            return
+        if dialog in self.tool_floating_dialogs:
+            self.tool_floating_dialogs.remove(dialog)
+        dialog._restoring = True
+        dialog.frame = None
+        if dialog.layout():
+            dialog.layout().removeWidget(frame)
+        frame.setParent(None)
+        record["area"] = "hidden"
+        record["dialog"] = None
+        target_area = dialog.previous_area or record.get("last_area") or record.get("default_area")
+        if target_area == "floating":
+            target_area = record.get("default_area", "right")
+        self._dock_tool_window_to_area(tool_id, target_area, skip_remove=True)
+        dialog.deleteLater()
+
+    def show_tool_window(self, tool_id):
+        record = self.tool_windows.get(tool_id)
+        if not record:
+            return
+        area = record.get("area")
+        frame = record.get("frame")
+        if area in {"left", "right"}:
+            tabs = record.get("tab_widget") or self._side_tabs_for_area(area)
+            if tabs is not None and tabs.indexOf(frame) >= 0:
+                tabs.setCurrentWidget(frame)
+                if area == "left":
+                    self._expand_left_tool_area()
+                else:
+                    self._expand_right_tool_area()
+                self.update_activity_buttons()
+                return
+        if area in {"bottom", "top", "center", "debug"}:
+            if self.activate_debug_widget(frame):
+                self.show_debug_tool_window()
+                self.update_activity_buttons()
+                return
+        if area == "floating":
+            dialog = record.get("dialog")
+            if dialog is not None:
+                dialog.show()
+                dialog.raise_()
+                dialog.activateWindow()
+                self.update_activity_buttons()
+                return
+
+        target_area = record.get("last_area") or record.get("default_area") or "right"
+        if target_area == "floating":
+            target_area = record.get("default_area") or "right"
+        self._dock_tool_window_to_area(tool_id, target_area)
+
+    def hide_tool_window(self, tool_id):
+        record = self.tool_windows.get(tool_id)
+        if not record:
+            return
+        area = record.get("area")
+        frame = record.get("frame")
+        if area == "left":
+            self.hide_left_tool_window()
+        elif area == "right":
+            self.hide_right_tool_window()
+        elif area in {"bottom", "top", "center", "debug"}:
+            self._remove_tool_window_from_container(tool_id)
+            frame.setParent(None)
+            record["area"] = "hidden"
+        elif area == "floating":
+            self._remove_tool_window_from_container(tool_id)
+            frame.setParent(None)
+            record["area"] = "hidden"
+        self.update_activity_buttons()
+
+    def toggle_tool_window(self, tool_id):
+        if self.is_tool_window_active(tool_id):
+            self.hide_tool_window(tool_id)
+        else:
+            self.show_tool_window(tool_id)
+
+    def is_tool_window_active(self, tool_id):
+        record = self.tool_windows.get(tool_id)
+        if not record:
+            return False
+        area = record.get("area")
+        frame = record.get("frame")
+        if area in {"left", "right"}:
+            tabs = record.get("tab_widget") or self._side_tabs_for_area(area)
+            return bool(tabs is not None and tabs.isVisible() and tabs.currentWidget() is frame)
+        if area in {"bottom", "top", "center", "debug"}:
+            if not hasattr(self, "debug_panel") or not self.debug_panel.isVisible():
+                return False
+            return any(pane.isVisible() and pane.currentWidget() is frame for pane in self.debug_panes)
+        if area == "floating":
+            dialog = record.get("dialog")
+            return bool(dialog is not None and dialog.isVisible())
+        return False
+
+    def show_tool_window_menu(self, tool_id, pos=None):
+        if tool_id not in self.tool_windows:
+            return
+        menu = QMenu(self)
+        menu.addAction("Dock Left", lambda: self._dock_tool_window_to_area(tool_id, "left"))
+        menu.addAction("Dock Right", lambda: self._dock_tool_window_to_area(tool_id, "right"))
+        menu.addAction("Dock Bottom", lambda: self._dock_tool_window_to_area(tool_id, "bottom"))
+        menu.addSeparator()
+        menu.addAction("Pop Out", lambda: self._dock_tool_window_to_area(tool_id, "floating"))
+        menu.addAction("Hide", lambda: self.hide_tool_window(tool_id))
+        frame = self.tool_windows[tool_id].get("frame")
+        header = getattr(frame, "header", None)
+        if header is not None and pos is not None:
+            menu.exec(header.mapToGlobal(pos))
+        else:
+            menu.exec(self.mapToGlobal(self.rect().center()))
+
+    def update_editor_container_minimum_height(self):
+        if not hasattr(self, "editor_container"):
+            return
+        line_height = max(16, create_code_font(self.editor_font_size).pointSize() + 8)
+        self.editor_container.setMinimumHeight(max(84, line_height * 3 + 42))
+
+    def update_activity_buttons(self):
+        if hasattr(self, "btn_activity_project"):
+            self.btn_activity_project.setChecked(self.is_tool_window_active("project"))
+        if hasattr(self, "btn_activity_symbols"):
+            self.btn_activity_symbols.setChecked(self.is_tool_window_active("symbols"))
+        if hasattr(self, "btn_activity_watch"):
+            self.btn_activity_watch.setChecked(self.is_tool_window_active("watch"))
+        if hasattr(self, "btn_activity_svd"):
+            self.btn_activity_svd.setChecked(self.is_tool_window_active("svd"))
+        if hasattr(self, "btn_activity_debug") and hasattr(self, "debug_panel"):
+            self.btn_activity_debug.setChecked(self.debug_panel.isVisible())
+
+    def show_left_tool_window(self, tab_index=0):
+        tool_ids = ["project", "symbols"]
+        if hasattr(self, "tool_windows") and 0 <= int(tab_index) < len(tool_ids):
+            tool_id = tool_ids[int(tab_index)]
+            if tool_id in self.tool_windows:
+                self.show_tool_window(tool_id)
+                return
+        if not hasattr(self, "left_tabs"):
+            return
+        self.left_tabs.setCurrentIndex(max(0, min(int(tab_index), self.left_tabs.count() - 1)))
+        self._expand_left_tool_area()
         self.update_activity_buttons()
 
     def hide_left_tool_window(self):
@@ -2474,21 +3238,22 @@ class DebuggerWindow(QMainWindow):
             self.show_left_tool_window(tab_index)
 
     def toggle_project_tool_window(self):
-        self.toggle_left_tool_window(0)
+        self.toggle_tool_window("project")
 
     def toggle_symbols_tool_window(self):
-        self.toggle_left_tool_window(1)
+        self.toggle_tool_window("symbols")
 
     def show_right_tool_window(self, tab_index=0):
+        tool_ids = ["watch", "svd"]
+        if hasattr(self, "tool_windows") and 0 <= int(tab_index) < len(tool_ids):
+            tool_id = tool_ids[int(tab_index)]
+            if tool_id in self.tool_windows:
+                self.show_tool_window(tool_id)
+                return
         if not hasattr(self, "right_tool_tabs"):
             return
         self.right_tool_tabs.setCurrentIndex(max(0, min(int(tab_index), self.right_tool_tabs.count() - 1)))
-        self.right_tool_tabs.show()
-        sizes = self.right_splitter.sizes()
-        if len(sizes) >= 2 and sizes[1] <= 12:
-            total = max(700, sum(sizes))
-            width = max(220, min(int(self._last_right_tool_width or 300), max(220, total - 320)))
-            self.right_splitter.setSizes([max(320, total - width), width])
+        self._expand_right_tool_area()
         self.update_activity_buttons()
 
     def hide_right_tool_window(self):
@@ -2511,24 +3276,22 @@ class DebuggerWindow(QMainWindow):
             self.show_right_tool_window(tab_index)
 
     def show_watch_tool_window(self):
-        self.show_right_tool_window(0)
+        self.show_tool_window("watch")
 
     def hide_watch_tool_window(self):
-        if hasattr(self, "right_tool_tabs") and self.right_tool_tabs.currentIndex() == 0:
-            self.hide_right_tool_window()
+        self.hide_tool_window("watch")
 
     def toggle_watch_tool_window(self):
-        self.toggle_right_tool_window(0)
+        self.toggle_tool_window("watch")
 
     def show_svd_tool_window(self):
-        self.show_right_tool_window(1)
+        self.show_tool_window("svd")
 
     def hide_svd_tool_window(self):
-        if hasattr(self, "right_tool_tabs") and self.right_tool_tabs.currentIndex() == 1:
-            self.hide_right_tool_window()
+        self.hide_tool_window("svd")
 
     def toggle_svd_tool_window(self):
-        self.toggle_right_tool_window(1)
+        self.toggle_tool_window("svd")
 
     # ----------------- UI 布局构建 -----------------
     def create_find_bar(self):
@@ -2725,8 +3488,10 @@ class DebuggerWindow(QMainWindow):
         left_activity_layout.setSpacing(6)
 
         self.btn_activity_project = self._make_activity_button("", "Project", self.toggle_project_tool_window, "project")
+        self.btn_activity_project.setProperty("toolWindowId", "project")
         left_activity_layout.addWidget(self.btn_activity_project)
         self.btn_activity_symbols = self._make_activity_button("", "Symbols", self.toggle_symbols_tool_window, "symbols")
+        self.btn_activity_symbols.setProperty("toolWindowId", "symbols")
         left_activity_layout.addWidget(self.btn_activity_symbols)
         left_activity_layout.addStretch()
         self.btn_activity_debug = self._make_activity_button("", "Debug", self.toggle_debug_tool_window, "debug")
@@ -2743,13 +3508,15 @@ class DebuggerWindow(QMainWindow):
         
         # Tab 1: File System Tree
         self.file_model = QFileSystemModel()
+        self.project_icon_provider = ProjectFileIconProvider(self)
+        self.file_model.setIconProvider(self.project_icon_provider)
         self.file_model.setRootPath("")
         self.tree_files = QTreeView()
         self.tree_files.setModel(self.file_model)
         self.tree_files.setHeaderHidden(True)
         for i in range(1, 4): self.tree_files.hideColumn(i) # 仅显示文件名
         self.tree_files.doubleClicked.connect(self.on_file_double_clicked)
-        self.left_tabs.addTab(self.tree_files, "Project")
+        self.project_tool_frame = self.register_tool_window("project", "Project", self.tree_files, "project", "left")
 
         # Tab 2: Symbols List
         self.symbol_widget = QWidget()
@@ -2769,7 +3536,7 @@ class DebuggerWindow(QMainWindow):
         self.tbl_syms.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tbl_syms.customContextMenuRequested.connect(self.on_symbol_context_menu)
         sym_layout.addWidget(self.tbl_syms)
-        self.left_tabs.addTab(self.symbol_widget, "Symbols")
+        self.symbols_tool_frame = self.register_tool_window("symbols", "Symbols", self.symbol_widget, "symbols", "left")
 
         self.main_splitter.addWidget(self.left_tabs)
 
@@ -2785,8 +3552,10 @@ class DebuggerWindow(QMainWindow):
         right_activity_layout.setContentsMargins(4, 6, 4, 6)
         right_activity_layout.setSpacing(6)
         self.btn_activity_watch = self._make_activity_button("", "Watch", self.toggle_watch_tool_window, "watch")
+        self.btn_activity_watch.setProperty("toolWindowId", "watch")
         right_activity_layout.addWidget(self.btn_activity_watch)
         self.btn_activity_svd = self._make_activity_button("", "Peripheral Registers", self.toggle_svd_tool_window, "peripheral")
+        self.btn_activity_svd.setProperty("toolWindowId", "svd")
         right_activity_layout.addWidget(self.btn_activity_svd)
         right_activity_layout.addStretch()
         self.main_splitter.addWidget(self.right_activity_bar)
@@ -2880,6 +3649,9 @@ class DebuggerWindow(QMainWindow):
         self.txt_log.setFont(create_code_font(10))
         self.add_debug_tab(self.txt_log, "Console")
 
+        self.terminal_panel = TerminalPanel(self)
+        self.add_debug_tab(self.terminal_panel, "Terminal")
+
         # Breakpoints Tab
         bp_widget = QWidget()
         bp_layout = QVBoxLayout(bp_widget)
@@ -2958,8 +3730,8 @@ class DebuggerWindow(QMainWindow):
         self.tree_watch.sig_targets_changed.connect(self.sync_engine_targets)
         self.tree_watch.sig_memory_write_req.connect(self.on_memory_write)
         self.tree_watch.sig_add_to_scope.connect(self.add_to_scope_from_tree)
-        self.right_tool_tabs.addTab(self.tree_watch, "Watch")
-        self.right_tool_tabs.addTab(self.svd_panel, "Peripheral Registers")
+        self.watch_tool_frame = self.register_tool_window("watch", "Watch", self.tree_watch, "watch", "right")
+        self.svd_tool_frame = self.register_tool_window("svd", "Peripheral Registers", self.svd_panel, "peripheral", "right")
         self.right_splitter.addWidget(self.right_tool_tabs)
 
         # 设置分割窗口尺寸比例
@@ -3130,6 +3902,8 @@ class DebuggerWindow(QMainWindow):
             self.lbl_title.setText(f" {os.path.basename(folder)} ")
             self.file_model.setRootPath(self.project_dir)
             self.tree_files.setRootIndex(self.file_model.index(self.project_dir))
+            if hasattr(self, "terminal_panel"):
+                self.terminal_panel.set_working_directory(self.project_dir)
             
             self.scan_cfg_files()
 
@@ -5149,6 +5923,9 @@ class DebuggerWindow(QMainWindow):
             self.build_worker.terminate()
             self.build_worker.wait(1000)
 
+        if hasattr(self, "terminal_panel"):
+            self.terminal_panel.stop_shell()
+
         if self.scope_process and self.scope_process.is_alive():
             self.scope_process.terminate()
             self.scope_process.join(0.5)
@@ -5160,6 +5937,12 @@ class DebuggerWindow(QMainWindow):
             except Exception:
                 pass
         for dialog in list(getattr(self, "editor_floating_dialogs", [])):
+            try:
+                dialog._restoring = True
+                dialog.close()
+            except Exception:
+                pass
+        for dialog in list(getattr(self, "tool_floating_dialogs", [])):
             try:
                 dialog._restoring = True
                 dialog.close()

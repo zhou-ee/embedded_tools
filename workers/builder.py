@@ -3,6 +3,7 @@ import sys
 import subprocess
 import shutil
 import shlex
+import html
 from PyQt6.QtCore import QThread, pyqtSignal
 
 
@@ -49,16 +50,24 @@ class BuildWorker(QThread):
         self.do_clean = do_clean
         self.build_dir = os.path.join(self.project_dir, "build")
 
+    def _display_cmd(self, cmd):
+        return " ".join(str(part) for part in cmd)
+
     def run_cmd(self, cmd, cwd, env):
-        self.log_signal.emit(f"<span style='color: #61afef;'>&gt; {' '.join(cmd)}</span><br>")
+        self.log_signal.emit(
+            f"<span style='color: #61afef;'>&gt; {html.escape(self._display_cmd(cmd))}</span><br>"
+        )
 
         exe_name = cmd[0]
         exe_path = shutil.which(exe_name, path=env.get("PATH", ""))
         if not exe_path:
-            self.log_signal.emit(f"<span style='color: #e06c75;'>[Error] 找不到可执行文件: {exe_name}。请确保 tools 目录下存在该工具！</span><br>")
+            self.log_signal.emit(
+                f"<span style='color: #e06c75;'>[Error] Executable not found: "
+                f"{html.escape(exe_name)}. Check the bundled tools directory.</span><br>"
+            )
             return False
 
-        cmd[0] = exe_path  # 替换为绝对路径
+        cmd[0] = exe_path
 
         process = subprocess.Popen(
             cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
@@ -67,7 +76,7 @@ class BuildWorker(QThread):
             creationflags=0x08000000 if os.name == 'nt' else 0
         )
         for line in process.stdout:
-            line_html = line.replace('\n', '<br>').replace(' ', '&nbsp;')
+            line_html = html.escape(line.rstrip("\n")).replace(' ', '&nbsp;') + '<br>'
             if 'error' in line.lower():
                 line_html = f"<span style='color: #e06c75;'>{line_html}</span>"
             elif 'warning' in line.lower():
@@ -76,8 +85,38 @@ class BuildWorker(QThread):
         process.wait()
         return process.returncode == 0
 
+    def cached_toolchain_file(self):
+        cache_path = os.path.join(self.build_dir, "CMakeCache.txt")
+        if not os.path.exists(cache_path):
+            return ""
+        try:
+            with open(cache_path, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if not line.startswith("CMAKE_TOOLCHAIN_FILE:"):
+                        continue
+                    _, value = line.split("=", 1)
+                    value = value.strip()
+                    if not value:
+                        continue
+                    path = value if os.path.isabs(value) else os.path.join(self.project_dir, value)
+                    if os.path.exists(path):
+                        return os.path.normpath(path)
+        except OSError:
+            return ""
+        return ""
+
+    def project_toolchain_file(self):
+        candidates = [
+            os.path.join(self.project_dir, "cmake", "gcc-arm-none-eabi.cmake"),
+            os.path.join(self.project_dir, "arm-gcc-toolchain.cmake"),
+        ]
+        for path in candidates:
+            if os.path.exists(path):
+                return os.path.normpath(path)
+        return ""
+
     def generate_toolchain(self):
-        toolchain_path = os.path.join(self.project_dir, "arm-gcc-toolchain.cmake")
+        toolchain_path = os.path.join(self.build_dir, "embedded-toolchain.cmake")
         content = """
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR arm)
@@ -92,6 +131,15 @@ set(CMAKE_SIZE arm-none-eabi-size)
             f.write(content.strip())
         return toolchain_path
 
+    def resolve_toolchain_file(self):
+        cached = self.cached_toolchain_file()
+        if cached:
+            return cached
+        project_toolchain = self.project_toolchain_file()
+        if project_toolchain:
+            return project_toolchain
+        return self.generate_toolchain()
+
     def run(self):
         try:
             env = os.environ.copy()
@@ -104,10 +152,10 @@ set(CMAKE_SIZE arm-none-eabi-size)
             if not os.path.exists(self.build_dir):
                 os.makedirs(self.build_dir)
 
-            toolchain_file = self.generate_toolchain()
+            toolchain_file = self.resolve_toolchain_file()
 
             cmake_cmd = [
-                "cmake", "-G", "Ninja",
+                "cmake", "-S", self.project_dir, "-B", self.build_dir, "-G", "Ninja",
                 f"-DCMAKE_TOOLCHAIN_FILE={toolchain_file}",
                 f"-DCMAKE_BUILD_TYPE={self.build_type}"
             ]
@@ -117,22 +165,27 @@ set(CMAKE_SIZE arm-none-eabi-size)
                     extra_opts = shlex.split(self.cmake_options)
                     cmake_cmd.extend(extra_opts)
                 except Exception as e:
-                    self.log_signal.emit(f"<span style='color: #e06c75;'>[Error] 解析 CMake 选项失败: {str(e)}</span><br>")
-
-            cmake_cmd.append("..")
+                    self.log_signal.emit(
+                        f"<span style='color: #e06c75;'>[Error] Failed to parse CMake options: "
+                        f"{html.escape(str(e))}</span><br>"
+                    )
+                    self.finished_signal.emit(False)
+                    return
 
             self.log_signal.emit("<br><span style='color: #c678dd; font-weight: bold;'>[1/2] Configuring CMake</span><br>")
-            if not self.run_cmd(cmake_cmd, self.build_dir, env):
+            if not self.run_cmd(cmake_cmd, self.project_dir, env):
                 self.finished_signal.emit(False)
                 return
 
-            build_cmd = ["cmake", "--build", "."]
+            build_cmd = ["cmake", "--build", self.build_dir]
             self.log_signal.emit("<br><span style='color: #c678dd; font-weight: bold;'>[2/2] Building Ninja</span><br>")
-            if not self.run_cmd(build_cmd, self.build_dir, env):
+            if not self.run_cmd(build_cmd, self.project_dir, env):
                 self.finished_signal.emit(False)
                 return
 
             self.finished_signal.emit(True)
         except Exception as e:
-            self.log_signal.emit(f"<br><span style='color: #e06c75;'>[Exception] {str(e)}</span><br>")
+            self.log_signal.emit(
+                f"<br><span style='color: #e06c75;'>[Exception] {html.escape(str(e))}</span><br>"
+            )
             self.finished_signal.emit(False)
