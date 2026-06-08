@@ -999,6 +999,28 @@ class FloatingDebugDialog(QDialog):
         event.accept()
 
 
+class FloatingEditorDialog(QDialog):
+    def __init__(self, owner, editor, title, previous_pane=None):
+        super().__init__(owner)
+        self.owner = owner
+        self.editor = editor
+        self.title = title
+        self.previous_pane = previous_pane
+        self._restoring = False
+
+        self.setWindowTitle(title)
+        self.resize(980, 680)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(editor)
+
+    def closeEvent(self, event):
+        if not self._restoring and self.owner and not getattr(self.owner, "_closing", False):
+            self.owner.restore_floating_editor_widget(self)
+        event.accept()
+
+
 class DebugDropOverlay(QWidget):
     def __init__(self, owner, parent=None):
         super().__init__(parent)
@@ -1028,6 +1050,7 @@ class DebugDropOverlay(QWidget):
         label_map = {
             "left": "Split Left",
             "right": "Split Right",
+            "top": "Split Up",
             "bottom": "Split Down",
             "center": "Move Here",
             "floating": "Pop Out",
@@ -1083,6 +1106,10 @@ class DebuggerWindow(QMainWindow):
         self._bp_table_updating = False
         self._settings_loading = False
         self._closing = False
+        self.editor_panes = []
+        self.active_editor_tabs = None
+        self.editor_floating_dialogs = []
+        self._editor_tab_drag = None
         self.debug_panes = []
         self.active_debug_tabs = None
         self.closed_debug_tabs = []
@@ -1181,10 +1208,17 @@ class DebuggerWindow(QMainWindow):
         return False
 
     def eventFilter(self, obj, event):
+        if self._handle_editor_tab_drag_event(obj, event):
+            return True
         if self._handle_debug_tab_drag_event(obj, event):
             return True
 
         if event.type() == QEvent.Type.MouseButtonPress and self._event_belongs_to_window(obj):
+            editor = self._editor_from_event_object(obj)
+            if editor:
+                pane = self.find_editor_pane(editor)
+                if pane is not None:
+                    self._set_active_editor_pane(pane)
             if event.button() == Qt.MouseButton.XButton1:
                 self.navigate_back()
                 event.accept()
@@ -1302,25 +1336,32 @@ class DebuggerWindow(QMainWindow):
             target = parent_rect.adjusted(24, 24, -24, -24)
 
         side_w = max(84, min(170, target.width() // 4))
-        bottom_h = max(58, min(118, target.height() // 3))
+        band_h = max(58, min(118, target.height() // 4))
         left = QRect(target.left(), target.top(), side_w, target.height())
         right = QRect(target.right() - side_w + 1, target.top(), side_w, target.height())
-        bottom = QRect(
-            target.left() + side_w,
-            target.bottom() - bottom_h + 1,
-            max(1, target.width() - side_w * 2),
-            bottom_h
-        )
-        center = QRect(
+        top = QRect(
             target.left() + side_w,
             target.top(),
             max(1, target.width() - side_w * 2),
-            max(1, target.height() - bottom_h)
+            band_h
+        )
+        bottom = QRect(
+            target.left() + side_w,
+            target.bottom() - band_h + 1,
+            max(1, target.width() - side_w * 2),
+            band_h
+        )
+        center = QRect(
+            target.left() + side_w,
+            target.top() + band_h,
+            max(1, target.width() - side_w * 2),
+            max(1, target.height() - band_h * 2)
         )
         floating = QRect(parent_rect.right() - 176, parent_rect.top() + 18, 156, 56)
         return {
             "left": left,
             "right": right,
+            "top": top,
             "bottom": bottom,
             "center": center,
             "floating": floating,
@@ -1330,7 +1371,7 @@ class DebuggerWindow(QMainWindow):
         parent = self.centralWidget() or self
         local = parent.mapFromGlobal(global_pos)
         rects = self._debug_drop_zone_rects()
-        for zone in ("left", "right", "bottom", "center", "floating"):
+        for zone in ("left", "right", "top", "bottom", "center", "floating"):
             if rects.get(zone, QRect()).contains(local):
                 return zone
         return "floating"
@@ -1355,6 +1396,145 @@ class DebuggerWindow(QMainWindow):
     def _hide_debug_drop_overlay(self):
         if self._debug_drop_overlay is not None:
             self._debug_drop_overlay.hide()
+
+    def _editor_pane_from_tab_bar(self, tab_bar):
+        if not isinstance(tab_bar, QTabBar):
+            return None
+        parent = tab_bar.parentWidget()
+        while parent:
+            if parent in self.editor_panes:
+                return parent
+            parent = parent.parentWidget()
+        return None
+
+    def _handle_editor_tab_drag_event(self, obj, event):
+        event_type = event.type()
+        if event_type == QEvent.Type.MouseButtonPress:
+            pane = self._editor_pane_from_tab_bar(obj)
+            if pane is None or event.button() != Qt.MouseButton.LeftButton:
+                return False
+            index = obj.tabAt(event.position().toPoint())
+            if index < 0:
+                return False
+            pane.setCurrentIndex(index)
+            self._set_active_editor_pane(pane)
+            self._editor_tab_drag = {
+                "pane": pane,
+                "editor": pane.widget(index),
+                "press_global": self._event_global_pos(event),
+                "active": False,
+                "zone": "center",
+                "target_pane": pane,
+            }
+            return False
+
+        state = self._editor_tab_drag
+        if not state:
+            return False
+
+        if event_type == QEvent.Type.MouseMove:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._editor_tab_drag = None
+                self._hide_debug_drop_overlay()
+                return False
+            global_pos = self._event_global_pos(event)
+            if not state.get("active"):
+                if (global_pos - state["press_global"]).manhattanLength() < QApplication.startDragDistance():
+                    return False
+                state["active"] = True
+            self._update_editor_drop_overlay(global_pos)
+            event.accept()
+            return True
+
+        if event_type == QEvent.Type.MouseButtonRelease:
+            if event.button() != Qt.MouseButton.LeftButton:
+                return False
+            global_pos = self._event_global_pos(event)
+            active = bool(state.get("active"))
+            zone = state.get("zone", "center")
+            target_pane = state.get("target_pane")
+            source_pane = state.get("pane")
+            editor = state.get("editor")
+            self._editor_tab_drag = None
+            self._hide_debug_drop_overlay()
+            if active:
+                self.move_editor_tab_to_zone(source_pane, editor, zone, target_pane, global_pos)
+                event.accept()
+                return True
+            return False
+
+        return False
+
+    def _editor_drop_zone_rects(self):
+        parent = self.centralWidget() or self
+        parent_rect = parent.rect()
+        if hasattr(self, "editor_root_splitter") and self.editor_root_splitter.isVisible():
+            origin = self.editor_root_splitter.mapTo(parent, QPoint(0, 0))
+            target = QRect(origin, self.editor_root_splitter.size())
+        else:
+            target = parent_rect.adjusted(24, 90, -24, -180)
+
+        target = target.intersected(parent_rect).adjusted(10, 10, -10, -10)
+        if target.width() < 160 or target.height() < 120:
+            target = parent_rect.adjusted(24, 24, -24, -24)
+
+        side_w = max(96, min(190, target.width() // 4))
+        band_h = max(70, min(130, target.height() // 4))
+        left = QRect(target.left(), target.top(), side_w, target.height())
+        right = QRect(target.right() - side_w + 1, target.top(), side_w, target.height())
+        top = QRect(
+            target.left() + side_w,
+            target.top(),
+            max(1, target.width() - side_w * 2),
+            band_h
+        )
+        bottom = QRect(
+            target.left() + side_w,
+            target.bottom() - band_h + 1,
+            max(1, target.width() - side_w * 2),
+            band_h
+        )
+        center = QRect(
+            target.left() + side_w,
+            target.top() + band_h,
+            max(1, target.width() - side_w * 2),
+            max(1, target.height() - band_h * 2)
+        )
+        floating = QRect(parent_rect.right() - 176, parent_rect.top() + 18, 156, 56)
+        return {
+            "left": left,
+            "right": right,
+            "top": top,
+            "bottom": bottom,
+            "center": center,
+            "floating": floating,
+        }
+
+    def _editor_drop_zone_at(self, global_pos):
+        parent = self.centralWidget() or self
+        local = parent.mapFromGlobal(global_pos)
+        rects = self._editor_drop_zone_rects()
+        for zone in ("left", "right", "top", "bottom", "center", "floating"):
+            if rects.get(zone, QRect()).contains(local):
+                return zone
+        return "floating"
+
+    def _editor_pane_at_global_pos(self, global_pos):
+        for pane in self.editor_panes:
+            if pane.isVisible() and QRect(pane.mapToGlobal(QPoint(0, 0)), pane.size()).contains(global_pos):
+                return pane
+        return None
+
+    def _update_editor_drop_overlay(self, global_pos):
+        overlay = self._ensure_debug_drop_overlay()
+        rects = self._editor_drop_zone_rects()
+        zone = self._editor_drop_zone_at(global_pos)
+        target_pane = self._editor_pane_at_global_pos(global_pos)
+        if self._editor_tab_drag is not None:
+            self._editor_tab_drag["zone"] = zone
+            self._editor_tab_drag["target_pane"] = target_pane or self._editor_tab_drag.get("pane")
+        overlay.set_drop_state(zone, rects)
+        overlay.show()
 
     def _target_button_text(self):
         return f"Target: {self.target_type}" if self.target_type else "Target: Auto"
@@ -1731,6 +1911,184 @@ class DebuggerWindow(QMainWindow):
         splitter.setMinimumHeight(0)
         splitter.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
 
+    def _configure_editor_splitter(self, splitter):
+        splitter.setObjectName("EditorContentSplitter")
+        splitter.setHandleWidth(6)
+        splitter.setChildrenCollapsible(True)
+        splitter.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def _create_editor_tab_pane(self):
+        pane = QTabWidget()
+        pane.setObjectName("EditorTabPane")
+        pane.setTabsClosable(True)
+        pane.setMovable(True)
+        pane.setMinimumWidth(180)
+        pane.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        pane.tabBar().setObjectName("EditorTabBar")
+        pane.tabBar().installEventFilter(self)
+        pane.currentChanged.connect(lambda *_, p=pane: self._set_active_editor_pane(p))
+        pane.currentChanged.connect(self.on_editor_tab_changed)
+        pane.tabCloseRequested.connect(lambda index, p=pane: self.close_editor_tab(p, index))
+        self.editor_panes.append(pane)
+        self.active_editor_tabs = pane
+        return pane
+
+    def _set_active_editor_pane(self, pane):
+        if pane in self.editor_panes:
+            self.active_editor_tabs = pane
+
+    def current_editor_pane(self):
+        if self.active_editor_tabs in self.editor_panes:
+            return self.active_editor_tabs
+        return self.editor_panes[0] if self.editor_panes else None
+
+    def find_editor_pane(self, editor):
+        for pane in self.editor_panes:
+            if pane.indexOf(editor) >= 0:
+                return pane
+        return None
+
+    def iter_open_editors(self):
+        return list(self.tab_files.keys())
+
+    def add_editor_tab(self, editor, title, pane=None, tooltip=""):
+        pane = pane if pane in self.editor_panes else self.current_editor_pane()
+        if pane is None:
+            pane = self._create_editor_tab_pane()
+            self.editor_root_splitter.addWidget(pane)
+        index = pane.addTab(editor, title)
+        if tooltip:
+            pane.setTabToolTip(index, tooltip)
+        pane.setCurrentIndex(index)
+        self.active_editor_tabs = pane
+        return index
+
+    def _take_editor_tab(self, pane, index):
+        if pane not in self.editor_panes or index < 0 or index >= pane.count():
+            return None
+        editor = pane.widget(index)
+        tab = {
+            "editor": editor,
+            "title": pane.tabText(index),
+            "tooltip": pane.tabToolTip(index),
+            "icon": pane.tabIcon(index),
+            "source_pane": pane,
+        }
+        pane.removeTab(index)
+        return tab
+
+    def _take_editor_tab_widget(self, pane, editor):
+        if pane not in self.editor_panes or editor is None:
+            return None
+        return self._take_editor_tab(pane, pane.indexOf(editor))
+
+    def _add_editor_tab_record(self, tab, pane=None):
+        if not tab:
+            return None, -1
+        target = pane if pane in self.editor_panes else self.current_editor_pane()
+        index = self.add_editor_tab(tab["editor"], tab["title"], target, tab["tooltip"])
+        target = target if target in self.editor_panes else self.current_editor_pane()
+        if target is not None and not tab["icon"].isNull():
+            target.setTabIcon(index, tab["icon"])
+        return target, index
+
+    def _insert_editor_pane_next_to(self, source_pane, new_pane, orientation, after=True):
+        parent = source_pane.parentWidget()
+        if isinstance(parent, QSplitter) and parent.orientation() == orientation:
+            index = parent.indexOf(source_pane)
+            parent.insertWidget(index + (1 if after else 0), new_pane)
+            parent.setSizes([1] * parent.count())
+            return
+
+        if isinstance(parent, QSplitter):
+            index = parent.indexOf(source_pane)
+            nested = QSplitter(orientation)
+            self._configure_editor_splitter(nested)
+            source_pane.setParent(None)
+            parent.insertWidget(index, nested)
+            if after:
+                nested.addWidget(source_pane)
+                nested.addWidget(new_pane)
+            else:
+                nested.addWidget(new_pane)
+                nested.addWidget(source_pane)
+            nested.setSizes([1, 1])
+            return
+
+        self.editor_root_splitter.addWidget(new_pane)
+
+    def _remove_editor_pane_if_empty(self, pane):
+        if pane not in self.editor_panes or pane.count() > 0:
+            return
+        if len(self.editor_panes) <= 1:
+            return
+        self.editor_panes.remove(pane)
+        if self.active_editor_tabs is pane:
+            self.active_editor_tabs = self.editor_panes[0] if self.editor_panes else None
+        pane.setParent(None)
+        pane.deleteLater()
+
+    def _float_editor_tab_record(self, tab, previous_pane=None):
+        if not tab:
+            return None
+        dialog = FloatingEditorDialog(self, tab["editor"], tab["title"].lstrip("*"), previous_pane=previous_pane)
+        self.editor_floating_dialogs.append(dialog)
+        dialog.show()
+        return dialog
+
+    def restore_floating_editor_widget(self, dialog):
+        editor = getattr(dialog, "editor", None)
+        if editor is None:
+            return
+        if dialog in self.editor_floating_dialogs:
+            self.editor_floating_dialogs.remove(dialog)
+        target = dialog.previous_pane if dialog.previous_pane in self.editor_panes else self.current_editor_pane()
+        dialog._restoring = True
+        dialog.editor = None
+        if dialog.layout():
+            dialog.layout().removeWidget(editor)
+        editor.setParent(None)
+        title = self.editor_tab_title(editor)
+        self.add_editor_tab(editor, title, target)
+        dialog.deleteLater()
+
+    def move_editor_tab_to_zone(self, source_pane, editor, zone, target_pane=None, global_pos=None):
+        if source_pane not in self.editor_panes or editor is None:
+            return
+        target_pane = target_pane if target_pane in self.editor_panes else source_pane
+        zone = zone if zone in {"left", "right", "top", "bottom", "center", "floating"} else "center"
+
+        if zone == "center" and target_pane is source_pane:
+            index = source_pane.indexOf(editor)
+            if index >= 0:
+                source_pane.setCurrentIndex(index)
+                self.active_editor_tabs = source_pane
+            return
+
+        tab = self._take_editor_tab_widget(source_pane, editor)
+        if not tab:
+            return
+
+        if zone == "floating":
+            self._float_editor_tab_record(tab, previous_pane=source_pane)
+            self._remove_editor_pane_if_empty(source_pane)
+            self.active_editor_tabs = self.current_editor_pane()
+            return
+
+        if zone == "center":
+            self._add_editor_tab_record(tab, target_pane)
+            self._remove_editor_pane_if_empty(source_pane)
+            return
+
+        orientation = Qt.Orientation.Vertical if zone in {"top", "bottom"} else Qt.Orientation.Horizontal
+        insert_after = zone not in {"left", "top"}
+        new_pane = self._create_editor_tab_pane()
+        anchor = target_pane if target_pane in self.editor_panes else source_pane
+        self._insert_editor_pane_next_to(anchor, new_pane, orientation, after=insert_after)
+        self._add_editor_tab_record(tab, new_pane)
+        self._remove_editor_pane_if_empty(source_pane)
+        self.active_editor_tabs = new_pane
+
     def _create_debug_tab_pane(self):
         pane = QTabWidget()
         pane.setObjectName("DebugTabPane")
@@ -1864,7 +2222,7 @@ class DebuggerWindow(QMainWindow):
         if source_pane not in self.debug_panes or widget is None:
             return
         target_pane = target_pane if target_pane in self.debug_panes else source_pane
-        zone = zone if zone in {"left", "right", "bottom", "center", "floating"} else "center"
+        zone = zone if zone in {"left", "right", "top", "bottom", "center", "floating"} else "center"
 
         if zone == "center" and target_pane is source_pane:
             index = source_pane.indexOf(widget)
@@ -1889,8 +2247,8 @@ class DebuggerWindow(QMainWindow):
             self.show_debug_tool_window()
             return
 
-        orientation = Qt.Orientation.Vertical if zone == "bottom" else Qt.Orientation.Horizontal
-        insert_after = zone != "left"
+        orientation = Qt.Orientation.Vertical if zone in {"top", "bottom"} else Qt.Orientation.Horizontal
+        insert_after = zone not in {"left", "top"}
         new_pane = self._create_debug_tab_pane()
         anchor = target_pane if target_pane in self.debug_panes else source_pane
         self._insert_debug_pane_next_to(anchor, new_pane, orientation, after=insert_after)
@@ -2445,11 +2803,11 @@ class DebuggerWindow(QMainWindow):
         editor_container_layout.setContentsMargins(0, 0, 0, 0)
         editor_container_layout.setSpacing(0)
 
-        self.tab_widget = QTabWidget()
-        self.tab_widget.setTabsClosable(True)
-        self.tab_widget.tabCloseRequested.connect(self.close_tab)
-        self.tab_widget.currentChanged.connect(self.on_editor_tab_changed)
-        editor_container_layout.addWidget(self.tab_widget, 1)
+        self.editor_root_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._configure_editor_splitter(self.editor_root_splitter)
+        self.tab_widget = self._create_editor_tab_pane()
+        self.editor_root_splitter.addWidget(self.tab_widget)
+        editor_container_layout.addWidget(self.editor_root_splitter, 1)
 
         self.create_find_bar()
         editor_container_layout.addWidget(self.find_bar)
@@ -2787,10 +3145,20 @@ class DebuggerWindow(QMainWindow):
 
     def open_file_in_tab(self, path):
         # 如果已经打开了，直接切换过去
-        for i in range(self.tab_widget.count()):
-            editor = self.tab_widget.widget(i)
+        for pane in self.editor_panes:
+            for i in range(pane.count()):
+                editor = pane.widget(i)
+                if self.tab_files.get(editor) == path:
+                    pane.setCurrentIndex(i)
+                    self._set_active_editor_pane(pane)
+                    self.refresh_editor_breakpoint_markers(editor)
+                    self.refresh_editor_execution_marker(editor)
+                    return
+        for dialog in list(self.editor_floating_dialogs):
+            editor = getattr(dialog, "editor", None)
             if self.tab_files.get(editor) == path:
-                self.tab_widget.setCurrentIndex(i)
+                dialog.raise_()
+                dialog.activateWindow()
                 self.refresh_editor_breakpoint_markers(editor)
                 self.refresh_editor_execution_marker(editor)
                 return
@@ -2828,8 +3196,7 @@ class DebuggerWindow(QMainWindow):
         editor.sig_zoom_requested.connect(self.zoom_editors)
 
         self.tab_files[editor] = path
-        index = self.tab_widget.addTab(editor, file_name)
-        self.tab_widget.setCurrentIndex(index)
+        self.add_editor_tab(editor, file_name)
         self.refresh_editor_breakpoint_markers(editor)
         self.refresh_editor_execution_marker(editor)
 
@@ -2841,15 +3208,24 @@ class DebuggerWindow(QMainWindow):
         return f"*{base}" if modified else base
 
     def on_editor_modification_changed(self, editor, modified):
-        index = self.tab_widget.indexOf(editor)
-        if index != -1:
-            self.tab_widget.setTabText(index, self.editor_tab_title(editor, bool(modified)))
+        pane = self.find_editor_pane(editor)
+        if pane is not None:
+            index = pane.indexOf(editor)
+            if index != -1:
+                pane.setTabText(index, self.editor_tab_title(editor, bool(modified)))
+            return
+        for dialog in list(self.editor_floating_dialogs):
+            if getattr(dialog, "editor", None) is editor:
+                dialog.setWindowTitle(self.editor_tab_title(editor, bool(modified)).lstrip("*"))
+                return
 
     def on_editor_changed(self, editor):
         self.on_editor_modification_changed(editor, editor.document().isModified())
 
-    def close_tab(self, index):
-        editor = self.tab_widget.widget(index)
+    def close_editor_tab(self, pane, index):
+        if pane not in self.editor_panes or index < 0 or index >= pane.count():
+            return False
+        editor = pane.widget(index)
         if editor and editor.document().isModified():
             title = self.editor_tab_title(editor, modified=False)
             reply = QMessageBox.question(
@@ -2858,17 +3234,22 @@ class DebuggerWindow(QMainWindow):
             )
             if reply == QMessageBox.StandardButton.Yes:
                 if not self.save_editor(editor):
-                    return
+                    return False
             elif reply == QMessageBox.StandardButton.Cancel:
-                return
+                return False
 
         if editor in self.tab_files:
             del self.tab_files[editor]
-        self.tab_widget.removeTab(index)
+        pane.removeTab(index)
+        self._remove_editor_pane_if_empty(pane)
         editor.deleteLater()
+        return True
+
+    def close_tab(self, index):
+        return self.close_editor_tab(self.current_editor_pane(), index)
 
     def save_current_file(self):
-        editor = self.tab_widget.currentWidget()
+        editor = self.active_code_editor()
         if editor:
             self.save_editor(editor)
 
@@ -2882,9 +3263,14 @@ class DebuggerWindow(QMainWindow):
                 f.write(content)
 
             editor.document().setModified(False)
-            index = self.tab_widget.indexOf(editor)
-            if index != -1:
-                self.tab_widget.setTabText(index, self.editor_tab_title(editor, modified=False))
+            pane = self.find_editor_pane(editor)
+            if pane is not None:
+                index = pane.indexOf(editor)
+                if index != -1:
+                    pane.setTabText(index, self.editor_tab_title(editor, modified=False))
+            for dialog in list(self.editor_floating_dialogs):
+                if getattr(dialog, "editor", None) is editor:
+                    dialog.setWindowTitle(self.editor_tab_title(editor, modified=False))
             self.append_log(f"<span style='color:#98c379'>[Saved] {os.path.basename(path)}</span><br>")
             return True
         except Exception as e:
@@ -2892,8 +3278,7 @@ class DebuggerWindow(QMainWindow):
             return False
 
     def save_all_modified_tabs(self):
-        for i in range(self.tab_widget.count()):
-            editor = self.tab_widget.widget(i)
+        for editor in self.iter_open_editors():
             if editor and editor.document().isModified():
                 self.save_editor(editor)
 
@@ -2901,7 +3286,8 @@ class DebuggerWindow(QMainWindow):
         self.txt_log.appendHtml(html_text)
 
     def active_code_editor(self):
-        editor = self.tab_widget.currentWidget() if hasattr(self, "tab_widget") else None
+        pane = self.current_editor_pane() if hasattr(self, "editor_panes") else None
+        editor = pane.currentWidget() if pane is not None else None
         return editor if isinstance(editor, CodeEditor) else None
 
     def on_editor_tab_changed(self, _index):
@@ -3328,7 +3714,7 @@ class DebuggerWindow(QMainWindow):
 
     def current_editor_location(self, editor=None):
         if editor is None:
-            editor = self.tab_widget.currentWidget()
+            editor = self.active_code_editor()
         if not isinstance(editor, QPlainTextEdit):
             return None
         path = self.tab_files.get(editor, "")
@@ -3400,7 +3786,7 @@ class DebuggerWindow(QMainWindow):
         try:
             if not self.open_source_location(path, line_num, center=True):
                 return False
-            editor = self.tab_widget.currentWidget()
+            editor = self.active_code_editor()
             if isinstance(editor, QPlainTextEdit):
                 self.set_editor_cursor_location(editor, line_num, column, center=True)
             return True
@@ -3476,7 +3862,7 @@ class DebuggerWindow(QMainWindow):
         if not file_path or line_num <= 0:
             return True
 
-        current_editor = self.tab_widget.currentWidget()
+        current_editor = self.active_code_editor()
         if not isinstance(current_editor, QPlainTextEdit):
             return True
 
@@ -3554,7 +3940,7 @@ class DebuggerWindow(QMainWindow):
             return False
 
         self.open_file_in_tab(abs_path)
-        editor = self.tab_widget.currentWidget()
+        editor = self.find_open_editor_for_path(abs_path) or self.active_code_editor()
         if isinstance(editor, QPlainTextEdit) and line_num and line_num > 0:
             self.set_editor_cursor_location(editor, line_num, 0, center=center)
         self.refresh_editor_execution_marker(editor)
@@ -4739,8 +5125,7 @@ class DebuggerWindow(QMainWindow):
         ThemeManager.apply_theme(self, self.is_dark_mode)
         self.refresh_window_icons()
         self.tree_watch.viewport().update()
-        for i in range(self.tab_widget.count()):
-            editor = self.tab_widget.widget(i)
+        for editor in self.iter_open_editors():
             if hasattr(editor, "refresh_theme"):
                 editor.refresh_theme()
         if self.scope_process and self.scope_process.is_alive():
@@ -4769,6 +5154,12 @@ class DebuggerWindow(QMainWindow):
             self.scope_process.join(0.5)
 
         for dialog in list(getattr(self, "debug_floating_dialogs", [])):
+            try:
+                dialog._restoring = True
+                dialog.close()
+            except Exception:
+                pass
+        for dialog in list(getattr(self, "editor_floating_dialogs", [])):
             try:
                 dialog._restoring = True
                 dialog.close()

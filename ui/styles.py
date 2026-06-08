@@ -139,6 +139,12 @@ QSplitter#DebugContentSplitter::handle {
 QSplitter#DebugContentSplitter::handle:hover {
     background-color: #528bff;
 }
+QSplitter#EditorContentSplitter::handle {
+    background-color: #343a45;
+}
+QSplitter#EditorContentSplitter::handle:hover {
+    background-color: #528bff;
+}
 QTabWidget#DebugTabPane::pane {
     border: 1px solid #303642;
     background-color: #21252b;
@@ -855,6 +861,12 @@ QSplitter#DebugContentSplitter::handle {
     background-color: #d8dde8;
 }
 QSplitter#DebugContentSplitter::handle:hover {
+    background-color: #477be8;
+}
+QSplitter#EditorContentSplitter::handle {
+    background-color: #d8dde8;
+}
+QSplitter#EditorContentSplitter::handle:hover {
     background-color: #477be8;
 }
 QTabWidget#DebugTabPane::pane {
