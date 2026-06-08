@@ -11,9 +11,9 @@ from PyQt6.QtWidgets import (
     QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
     QAbstractItemView, QInputDialog, QDialog, QDialogButtonBox, QApplication,
     QComboBox, QLabel, QFrame, QTabWidget, QTabBar, QSpacerItem, QSizePolicy,
-    QPlainTextEdit, QTreeView, QMenu, QTextEdit, QCheckBox, QFileIconProvider
+    QPlainTextEdit, QTreeView, QMenu, QTextEdit, QCheckBox
 )
-from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression, QRect, QRectF, QSize, QPoint, QPointF, pyqtSignal, QEvent, QProcess
+from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression, QRect, QRectF, QSize, QPoint, QPointF, pyqtSignal, QEvent
 from PyQt6.QtGui import QKeySequence, QShortcut, QSyntaxHighlighter, \
     QTextCharFormat, QColor, QFont, QFileSystemModel, QPainter, QTextFormat, QPolygonF, \
     QFontDatabase, QTextCursor, QIcon, QPen
@@ -28,6 +28,8 @@ from ui.watch_tree import WatchTreeWidget
 from ui.svd_registers import SvdRegisterPanel
 from ui.theme_manager import ThemeManager
 from ui.components import AutoTableWidget
+from ui.project_tree import ProjectFileIconProvider
+from ui.terminal_panel import TerminalPanel
 
 
 def create_code_font(point_size=10):
@@ -1042,175 +1044,6 @@ class FloatingToolDialog(QDialog):
         if not self._restoring and self.owner and not getattr(self.owner, "_closing", False):
             self.owner.restore_floating_tool_window(self)
         event.accept()
-
-
-class ProjectFileIconProvider(QFileIconProvider):
-    def __init__(self, owner):
-        super().__init__()
-        self.owner = owner
-        self._cache = {}
-
-    def clear_cache(self):
-        self._cache.clear()
-
-    def icon(self, info):
-        try:
-            if info.isDir():
-                return self._icon("folder", "#d19a66")
-            name = info.fileName()
-            suffix = info.suffix().lower()
-        except Exception:
-            return super().icon(info)
-
-        lower_name = name.lower()
-        if lower_name == "cmakelists.txt":
-            return self._icon("cmake", "#61afef")
-        if suffix in {"c", "cc", "cpp", "cxx"}:
-            return self._icon("source", "#7fd88f")
-        if suffix in {"h", "hh", "hpp", "hxx"}:
-            return self._icon("header", "#56b6c2")
-        if suffix in {"s", "asm"}:
-            return self._icon("asm", "#c678dd")
-        if suffix in {"cmake"}:
-            return self._icon("cmake", "#61afef")
-        if suffix in {"ld", "lds"}:
-            return self._icon("linker", "#e5c07b")
-        if suffix in {"svd"}:
-            return self._icon("peripheral", "#c678dd")
-        if suffix in {"ioc"}:
-            return self._icon("chip", "#98c379")
-        if suffix in {"json"}:
-            return self._icon("json", "#e5c07b")
-        if suffix in {"elf", "hex", "bin", "map"}:
-            return self._icon("binary", "#abb2bf")
-        if suffix in {"md", "txt", "log"}:
-            return self._icon("text", "#abb2bf")
-        return self._icon("file", "#9da5b4") or super().icon(info)
-
-    def _icon(self, kind, color):
-        dark = bool(getattr(self.owner, "is_dark_mode", True))
-        key = (kind, color, dark)
-        if key in self._cache:
-            return self._cache[key]
-        icon = self.owner._make_library_icon(kind, color=color)
-        if icon.isNull():
-            icon = super().icon(QFileIconProvider.IconType.File)
-        self._cache[key] = icon
-        return icon
-
-
-class TerminalPanel(QWidget):
-    def __init__(self, owner):
-        super().__init__()
-        self.owner = owner
-        self.process = None
-        self.cwd = owner.project_dir or os.path.expanduser("~")
-        self.setObjectName("TerminalPanel")
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-
-        toolbar = QHBoxLayout()
-        toolbar.setContentsMargins(6, 4, 6, 4)
-        toolbar.setSpacing(5)
-        title = QLabel("Terminal")
-        title.setObjectName("DebugToolTitle")
-        toolbar.addWidget(title)
-        self.lbl_cwd = QLabel(self.cwd)
-        self.lbl_cwd.setObjectName("TerminalCwdLabel")
-        toolbar.addWidget(self.lbl_cwd, 1)
-        self.btn_restart = owner._make_icon_button("", "Restart terminal", self.restart_shell, size=24, icon_kind="reset")
-        toolbar.addWidget(self.btn_restart)
-        self.btn_clear = owner._make_icon_button("", "Clear terminal", self.clear_terminal, size=24, icon_kind="clear")
-        toolbar.addWidget(self.btn_clear)
-        self.btn_stop = owner._make_icon_button("", "Stop terminal", self.stop_shell, "IconToolButtonWarn", size=24, icon_kind="stop", warn=True)
-        toolbar.addWidget(self.btn_stop)
-        layout.addLayout(toolbar)
-
-        self.output = QPlainTextEdit()
-        self.output.setObjectName("TerminalOutput")
-        self.output.setReadOnly(True)
-        self.output.setFont(create_code_font(10))
-        self.output.setMaximumBlockCount(6000)
-        layout.addWidget(self.output, 1)
-
-        input_row = QHBoxLayout()
-        input_row.setContentsMargins(6, 4, 6, 6)
-        input_row.setSpacing(6)
-        prompt = QLabel(">")
-        prompt.setObjectName("TerminalPrompt")
-        input_row.addWidget(prompt)
-        self.input = QLineEdit()
-        self.input.setObjectName("TerminalInput")
-        self.input.returnPressed.connect(self.send_current_line)
-        input_row.addWidget(self.input, 1)
-        layout.addLayout(input_row)
-
-        self.restart_shell()
-
-    def set_working_directory(self, path):
-        if path:
-            self.cwd = os.path.normpath(path)
-            self.lbl_cwd.setText(self.cwd)
-            self.restart_shell()
-
-    def shell_program(self):
-        if os.name == "nt":
-            powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
-            if powershell:
-                return powershell, ["-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass"]
-            return os.environ.get("COMSPEC", "cmd.exe"), ["/K"]
-        shell = os.environ.get("SHELL", "/bin/sh")
-        return shell, ["-i"]
-
-    def restart_shell(self):
-        self.stop_shell()
-        self.process = QProcess(self)
-        self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        self.process.readyReadStandardOutput.connect(self.read_process_output)
-        self.process.finished.connect(self.on_process_finished)
-        self.process.setWorkingDirectory(self.cwd if os.path.isdir(self.cwd) else os.path.expanduser("~"))
-        program, args = self.shell_program()
-        self.append_text(f"\n--- Terminal started: {program} ---\n")
-        self.process.start(program, args)
-
-    def stop_shell(self):
-        if self.process is None:
-            return
-        if self.process.state() != QProcess.ProcessState.NotRunning:
-            self.process.terminate()
-            if not self.process.waitForFinished(1000):
-                self.process.kill()
-                self.process.waitForFinished(1000)
-        self.process.deleteLater()
-        self.process = None
-
-    def clear_terminal(self):
-        self.output.clear()
-
-    def append_text(self, text):
-        self.output.moveCursor(QTextCursor.MoveOperation.End)
-        self.output.insertPlainText(str(text))
-        self.output.moveCursor(QTextCursor.MoveOperation.End)
-
-    def read_process_output(self):
-        if self.process is None:
-            return
-        data = bytes(self.process.readAllStandardOutput())
-        if data:
-            self.append_text(data.decode("utf-8", errors="replace"))
-
-    def send_current_line(self):
-        text = self.input.text()
-        self.input.clear()
-        if self.process is None or self.process.state() == QProcess.ProcessState.NotRunning:
-            self.restart_shell()
-        if self.process is not None:
-            self.process.write((text + "\r\n").encode("utf-8", errors="replace"))
-
-    def on_process_finished(self, *args):
-        self.append_text("\n--- Terminal exited ---\n")
 
 
 class ToolWindowFrame(QWidget):
