@@ -991,7 +991,7 @@ class DebuggerWindow(QMainWindow):
         self.svd_parser = None
         self.current_execution_file = ""
         self.current_execution_line = 0
-        self.execution_follow_threshold = 40
+        self.execution_follow_threshold = 25
         self.editor_font_size = 10
         self._find_matches = []
         self._find_current_index = -1
@@ -2451,6 +2451,11 @@ class DebuggerWindow(QMainWindow):
         self.current_execution_line = 0
         self.refresh_all_editor_execution_markers()
 
+    def mark_target_running(self):
+        self.clear_execution_location()
+        if hasattr(self, "svd_panel"):
+            self.svd_panel.set_running_state(True)
+
     def should_follow_execution(self, file_path, line_num):
         if not file_path or line_num <= 0:
             return True
@@ -2901,6 +2906,8 @@ class DebuggerWindow(QMainWindow):
     def on_monitor_status(self, message):
         text = str(message or "")
         self.statusBar().showMessage(text)
+        if self._status_indicates_target_running(text):
+            self.mark_target_running()
         if self.cb_backend.currentText() != "PyOCD":
             return
         if "target=" not in text:
@@ -2911,6 +2918,19 @@ class DebuggerWindow(QMainWindow):
         if target_name.lower() == "cortex_m" and self.target_type:
             return
         self._set_target_type(target_name, save=True, announce=False)
+
+    def _status_indicates_target_running(self, text):
+        normalized = str(text or "").strip().lower()
+        if not normalized:
+            return False
+        return (
+            normalized == "running"
+            or normalized == "resumed"
+            or normalized == "reset target"
+            or " running to " in normalized
+            or normalized.startswith("breakpoint skipped:")
+            or normalized.endswith("target is running")
+        )
 
     def ensure_debug_engine(self):
         if self.engine and self.engine.isRunning():
@@ -2935,8 +2955,7 @@ class DebuggerWindow(QMainWindow):
             return
         if not self._ensure_pyocd_debug_target("Continue"):
             return
-        if hasattr(self, "svd_panel"):
-            self.svd_panel.set_running_state(True)
+        self.mark_target_running()
         self.engine.continue_run()
         self.statusBar().showMessage("Sent Continue Command")
 
@@ -2955,8 +2974,7 @@ class DebuggerWindow(QMainWindow):
             return
         if not self._ensure_pyocd_debug_target("Step Into"):
             return
-        if hasattr(self, "svd_panel"):
-            self.svd_panel.set_running_state(True)
+        self.mark_target_running()
         self.engine.step_into()
         self.statusBar().showMessage("Sent Step Into Command")
 
@@ -2965,8 +2983,7 @@ class DebuggerWindow(QMainWindow):
             return
         if not self._ensure_pyocd_debug_target("Step Over"):
             return
-        if hasattr(self, "svd_panel"):
-            self.svd_panel.set_running_state(True)
+        self.mark_target_running()
         self.engine.step_over()
         self.statusBar().showMessage("Sent Step Over Command")
 
@@ -2975,8 +2992,7 @@ class DebuggerWindow(QMainWindow):
             return
         if not self._ensure_pyocd_debug_target("Step Out"):
             return
-        if hasattr(self, "svd_panel"):
-            self.svd_panel.set_running_state(True)
+        self.mark_target_running()
         self.engine.step_out()
         self.statusBar().showMessage("Sent Step Out Command")
 
@@ -2985,15 +3001,13 @@ class DebuggerWindow(QMainWindow):
             return
         if not self._ensure_pyocd_debug_target("Toggle Halt"):
             return
-        if hasattr(self, "svd_panel"):
-            self.svd_panel.set_running_state(True)
+        self.mark_target_running()
         self.engine.toggle_halt()
         QTimer.singleShot(200, self.request_regs_and_stack)
 
     def on_reset_click(self):
         if self.engine and self.engine.isRunning():
-            if hasattr(self, "svd_panel"):
-                self.svd_panel.set_running_state(True)
+            self.mark_target_running()
             self.engine.trigger_reset()
             self.statusBar().showMessage("Sent Reset Command")
             QTimer.singleShot(200, self.request_regs_and_stack)
@@ -3563,6 +3577,7 @@ class DebuggerWindow(QMainWindow):
         
         if not regs:
             # CPU is running, we cannot trace
+            self.clear_execution_location()
             self.tbl_regs.setRowCount(1)
             self.tbl_regs.setItem(0, 0, QTableWidgetItem("CPU RUNNING"))
             self.tbl_regs.setItem(0, 1, QTableWidgetItem("-"))
