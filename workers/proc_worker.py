@@ -38,6 +38,12 @@ CMD_UPDATE_ELF_PATH = 'UPDATE_ELF_PATH'
 CMD_UPDATE_SVD_PLAN = 'UPDATE_SVD_PLAN'
 CMD_READ_SVD_REGISTERS = 'READ_SVD_REGISTERS'
 
+MEMORY_EFFECTIVE_BANDWIDTH_BPS = 750000
+MEMORY_READ_OVERHEAD_BYTES = 375
+MEMORY_MIN_MERGE_GAP = 16
+MEMORY_MAX_MERGE_GAP = 512
+MEMORY_MAX_BLOCK_BYTES = 4096
+
 
 class MonitorProcess(multiprocessing.Process):
     def __init__(self, cmd_queue, result_queue, scope_data_queue, backend_config):
@@ -62,6 +68,65 @@ class MonitorProcess(multiprocessing.Process):
         self._ignore_break_once = {}
         self._condition_eval = SafeConditionEvaluator()
         self._svd_plan = []
+
+    def _merge_policy_for_freq(self, freq_hz):
+        freq = max(1.0, float(freq_hz or 1.0))
+        bytes_per_sample = MEMORY_EFFECTIVE_BANDWIDTH_BPS / freq
+        gap_limit = int(min(
+            MEMORY_MAX_MERGE_GAP,
+            max(MEMORY_MIN_MERGE_GAP, min(MEMORY_READ_OVERHEAD_BYTES, bytes_per_sample * 0.10))
+        ))
+        max_block = int(max(64, min(MEMORY_MAX_BLOCK_BYTES, bytes_per_sample * 0.50)))
+        return gap_limit, max_block
+
+    def _symbol_read_size(self, sym, min_size=1, default_size=4):
+        try:
+            raw_size = int(getattr(sym, "size", 0) or 0)
+        except (TypeError, ValueError):
+            raw_size = 0
+        return max(int(min_size), raw_size if raw_size > 0 else int(default_size))
+
+    def _build_memory_blocks(self, symbols, freq_hz, min_size=1, default_size=4):
+        entries = []
+        for sym in symbols or []:
+            try:
+                addr = int(getattr(sym, "addr"))
+            except (TypeError, ValueError):
+                continue
+            size = self._symbol_read_size(sym, min_size=min_size, default_size=default_size)
+            entries.append({"sym": sym, "addr": addr, "size": size})
+
+        if not entries:
+            return []
+
+        gap_limit, max_block = self._merge_policy_for_freq(freq_hz)
+        entries.sort(key=lambda item: item["addr"])
+        blocks = []
+        current = {
+            "start": entries[0]["addr"],
+            "end": entries[0]["addr"] + entries[0]["size"],
+            "items": [entries[0]],
+            "gap_limit": gap_limit,
+        }
+
+        for entry in entries[1:]:
+            entry_end = entry["addr"] + entry["size"]
+            gap = entry["addr"] - current["end"]
+            merged_end = max(current["end"], entry_end)
+            merged_size = merged_end - current["start"]
+            if gap <= gap_limit and merged_size <= max(max_block, entry["size"]):
+                current["end"] = merged_end
+                current["items"].append(entry)
+            else:
+                blocks.append(current)
+                current = {
+                    "start": entry["addr"],
+                    "end": entry_end,
+                    "items": [entry],
+                    "gap_limit": gap_limit,
+                }
+        blocks.append(current)
+        return blocks
 
     def run(self):
         try:
@@ -98,32 +163,12 @@ class MonitorProcess(multiprocessing.Process):
             self.elf_parser = None
 
     def _update_scope_blocks(self):
-        if not self._scope_targets:
-            self._scope_blocks = []
-            return
-
-        sorted_syms = sorted(self._scope_targets, key=lambda s: s.addr)
-        blocks = []
-        curr_block = {
-            'start': sorted_syms[0].addr,
-            'end': sorted_syms[0].addr + max(4, sorted_syms[0].size),
-            'syms': [sorted_syms[0]]
-        }
-
-        for sym in sorted_syms[1:]:
-            s_size = max(4, sym.size)
-            if sym.addr - curr_block['end'] <= 256:
-                curr_block['end'] = max(curr_block['end'], sym.addr + s_size)
-                curr_block['syms'].append(sym)
-            else:
-                blocks.append(curr_block)
-                curr_block = {
-                    'start': sym.addr,
-                    'end': sym.addr + s_size,
-                    'syms': [sym]
-                }
-        blocks.append(curr_block)
-        self._scope_blocks = blocks
+        self._scope_blocks = self._build_memory_blocks(
+            self._scope_targets,
+            self._scope_freq,
+            min_size=4,
+            default_size=4,
+        )
 
     def _main_loop(self):
         self.backend = create_backend(self.backend_config)
@@ -192,9 +237,10 @@ class MonitorProcess(multiprocessing.Process):
                                                             read_size)
 
                         if val_bytes and len(val_bytes) >= read_size:
-                            for sym in block['syms']:
-                                offset = sym.addr - block['start']
-                                size = max(4, sym.size)
+                            for item in block['items']:
+                                sym = item['sym']
+                                offset = item['addr'] - block['start']
+                                size = item['size']
                                 raw_chunk = val_bytes[offset:offset + size]
 
                                 tn = sym.type_name.lower()
@@ -251,16 +297,27 @@ class MonitorProcess(multiprocessing.Process):
                             if bool(getattr(sym, "auto_refresh", False))
                         ]
 
-                    for sym in targets_to_read:
+                    watch_blocks = self._build_memory_blocks(
+                        targets_to_read,
+                        1.0 / watch_interval,
+                        min_size=1,
+                        default_size=4,
+                    )
+                    for block in watch_blocks:
                         try:
-                            addr = sym.addr
-                            size = sym.size if sym.size > 0 else 4
-                            data = self.backend.read_bytes(addr, size)
-                            if data is not None:
-                                results[addr] = data
-                                if is_halted: self._extract_stl(sym, 0, addr,
-                                                                data,
-                                                                stl_results)
+                            read_size = block['end'] - block['start']
+                            data = self.backend.read_bytes(block['start'], read_size)
+                            if data is None or len(data) < read_size:
+                                continue
+                            for item in block['items']:
+                                sym = item['sym']
+                                addr = item['addr']
+                                size = item['size']
+                                offset = addr - block['start']
+                                chunk = data[offset:offset + size]
+                                results[addr] = chunk
+                                if is_halted:
+                                    self._extract_stl(sym, 0, addr, chunk, stl_results)
                         except Exception:
                             watch_fatal = True
                             break
@@ -357,6 +414,7 @@ class MonitorProcess(multiprocessing.Process):
             self._update_scope_blocks()
         elif cmd == CMD_SET_SCOPE_FREQ:
             self._scope_freq = float(payload)
+            self._update_scope_blocks()
         
         # 新增命令处理
         elif cmd in (CMD_SET_BREAKPOINT, CMD_UPDATE_BREAKPOINT):
