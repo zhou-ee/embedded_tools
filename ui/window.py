@@ -10,13 +10,13 @@ from PyQt6.QtWidgets import (
     QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
     QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
     QAbstractItemView, QInputDialog, QDialog, QDialogButtonBox, QApplication,
-    QComboBox, QLabel, QFrame, QTabWidget, QSpacerItem, QSizePolicy,
+    QComboBox, QLabel, QFrame, QTabWidget, QTabBar, QSpacerItem, QSizePolicy,
     QPlainTextEdit, QTreeView, QMenu, QTextEdit, QCheckBox
 )
-from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression, QRect, QSize, QPointF, pyqtSignal, QEvent
+from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression, QRect, QRectF, QSize, QPoint, QPointF, pyqtSignal, QEvent
 from PyQt6.QtGui import QKeySequence, QShortcut, QSyntaxHighlighter, \
     QTextCharFormat, QColor, QFont, QFileSystemModel, QPainter, QTextFormat, QPolygonF, \
-    QFontDatabase, QTextCursor
+    QFontDatabase, QTextCursor, QIcon, QPen
 
 from core.elf import ElfParser
 from core.svd import SvdParser
@@ -977,6 +977,77 @@ class GlobalSearchDialog(QDialog):
         self.run_search()
 
 
+class FloatingDebugDialog(QDialog):
+    def __init__(self, owner, widget, title, previous_pane=None):
+        super().__init__(owner)
+        self.owner = owner
+        self.widget = widget
+        self.title = title
+        self.previous_pane = previous_pane
+        self._restoring = False
+
+        self.setWindowTitle(title)
+        self.resize(920, 560)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(widget)
+
+    def closeEvent(self, event):
+        if not self._restoring and self.owner and not getattr(self.owner, "_closing", False):
+            self.owner.restore_floating_debug_widget(self)
+        event.accept()
+
+
+class DebugDropOverlay(QWidget):
+    def __init__(self, owner, parent=None):
+        super().__init__(parent)
+        self.owner = owner
+        self.zone = None
+        self.zone_rects = {}
+        self.setObjectName("DebugDropOverlay")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.hide()
+
+    def set_drop_state(self, zone, zone_rects):
+        self.zone = zone
+        self.zone_rects = dict(zone_rects or {})
+        self.update()
+
+    def paintEvent(self, event):
+        if not self.zone_rects:
+            return
+        dark = bool(getattr(self.owner, "is_dark_mode", True))
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.fillRect(
+            self.rect(),
+            QColor(0, 0, 0, 58) if dark else QColor(28, 56, 92, 42)
+        )
+
+        label_map = {
+            "left": "Split Left",
+            "right": "Split Right",
+            "bottom": "Split Down",
+            "center": "Move Here",
+            "floating": "Pop Out",
+        }
+        for zone, rect in self.zone_rects.items():
+            if rect.isNull() or rect.width() < 8 or rect.height() < 8:
+                continue
+            active = zone == self.zone
+            fill = QColor("#528bff" if dark else "#477be8")
+            fill.setAlpha(92 if active else 34)
+            border = QColor("#80aaff" if dark else "#2563eb")
+            border.setAlpha(235 if active else 130)
+            painter.setPen(QPen(border, 2 if active else 1))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(QRectF(rect), 6, 6)
+            painter.setPen(QColor("#eef4ff" if dark else "#0f172a"))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label_map.get(zone, zone.title()))
+        painter.end()
+
+
 class DebuggerWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -1011,6 +1082,15 @@ class DebuggerWindow(QMainWindow):
         self._zombie_engines = []
         self._bp_table_updating = False
         self._settings_loading = False
+        self._closing = False
+        self.debug_panes = []
+        self.active_debug_tabs = None
+        self.closed_debug_tabs = []
+        self.debug_floating_dialogs = []
+        self._last_debug_sizes = []
+        self._last_right_tool_width = 300
+        self._debug_tab_drag = None
+        self._debug_drop_overlay = None
 
         self.scope_data_queue = multiprocessing.Queue()
         self.scope_cmd_queue = multiprocessing.Queue()
@@ -1101,6 +1181,9 @@ class DebuggerWindow(QMainWindow):
         return False
 
     def eventFilter(self, obj, event):
+        if self._handle_debug_tab_drag_event(obj, event):
+            return True
+
         if event.type() == QEvent.Type.MouseButtonPress and self._event_belongs_to_window(obj):
             if event.button() == Qt.MouseButton.XButton1:
                 self.navigate_back()
@@ -1121,6 +1204,157 @@ class DebuggerWindow(QMainWindow):
                     return True
 
         return super().eventFilter(obj, event)
+
+    def _event_global_pos(self, event):
+        if hasattr(event, "globalPosition"):
+            return event.globalPosition().toPoint()
+        if hasattr(event, "globalPos"):
+            return event.globalPos()
+        return self.mapToGlobal(self.rect().center())
+
+    def _debug_pane_from_tab_bar(self, tab_bar):
+        if not isinstance(tab_bar, QTabBar):
+            return None
+        parent = tab_bar.parentWidget()
+        while parent:
+            if parent in self.debug_panes:
+                return parent
+            parent = parent.parentWidget()
+        return None
+
+    def _handle_debug_tab_drag_event(self, obj, event):
+        event_type = event.type()
+        if event_type == QEvent.Type.MouseButtonPress:
+            pane = self._debug_pane_from_tab_bar(obj)
+            if pane is None or event.button() != Qt.MouseButton.LeftButton:
+                return False
+            tab_bar = obj
+            index = tab_bar.tabAt(event.position().toPoint())
+            if index < 0:
+                return False
+            pane.setCurrentIndex(index)
+            self._debug_tab_drag = {
+                "pane": pane,
+                "widget": pane.widget(index),
+                "press_global": self._event_global_pos(event),
+                "active": False,
+                "zone": "center",
+                "target_pane": pane,
+            }
+            return False
+
+        state = self._debug_tab_drag
+        if not state:
+            return False
+
+        if event_type == QEvent.Type.MouseMove:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._debug_tab_drag = None
+                self._hide_debug_drop_overlay()
+                return False
+            global_pos = self._event_global_pos(event)
+            if not state.get("active"):
+                if (global_pos - state["press_global"]).manhattanLength() < QApplication.startDragDistance():
+                    return False
+                state["active"] = True
+            self._update_debug_drop_overlay(global_pos)
+            event.accept()
+            return True
+
+        if event_type == QEvent.Type.MouseButtonRelease:
+            if event.button() != Qt.MouseButton.LeftButton:
+                return False
+            global_pos = self._event_global_pos(event)
+            active = bool(state.get("active"))
+            zone = state.get("zone", "center")
+            target_pane = state.get("target_pane")
+            source_pane = state.get("pane")
+            widget = state.get("widget")
+            self._debug_tab_drag = None
+            self._hide_debug_drop_overlay()
+            if active:
+                self.move_debug_tab_to_zone(source_pane, widget, zone, target_pane, global_pos)
+                event.accept()
+                return True
+            return False
+
+        return False
+
+    def _ensure_debug_drop_overlay(self):
+        parent = self.centralWidget() or self
+        if self._debug_drop_overlay is None or self._debug_drop_overlay.parentWidget() is not parent:
+            self._debug_drop_overlay = DebugDropOverlay(self, parent)
+        self._debug_drop_overlay.setGeometry(parent.rect())
+        self._debug_drop_overlay.raise_()
+        return self._debug_drop_overlay
+
+    def _debug_drop_zone_rects(self):
+        parent = self.centralWidget() or self
+        parent_rect = parent.rect()
+        if hasattr(self, "debug_root_splitter") and self.debug_root_splitter.isVisible():
+            origin = self.debug_root_splitter.mapTo(parent, QPoint(0, 0))
+            target = QRect(origin, self.debug_root_splitter.size())
+        else:
+            target = parent_rect.adjusted(18, int(parent_rect.height() * 0.58), -18, -18)
+
+        target = target.intersected(parent_rect).adjusted(10, 10, -10, -10)
+        if target.width() < 120 or target.height() < 80:
+            target = parent_rect.adjusted(24, 24, -24, -24)
+
+        side_w = max(84, min(170, target.width() // 4))
+        bottom_h = max(58, min(118, target.height() // 3))
+        left = QRect(target.left(), target.top(), side_w, target.height())
+        right = QRect(target.right() - side_w + 1, target.top(), side_w, target.height())
+        bottom = QRect(
+            target.left() + side_w,
+            target.bottom() - bottom_h + 1,
+            max(1, target.width() - side_w * 2),
+            bottom_h
+        )
+        center = QRect(
+            target.left() + side_w,
+            target.top(),
+            max(1, target.width() - side_w * 2),
+            max(1, target.height() - bottom_h)
+        )
+        floating = QRect(parent_rect.right() - 176, parent_rect.top() + 18, 156, 56)
+        return {
+            "left": left,
+            "right": right,
+            "bottom": bottom,
+            "center": center,
+            "floating": floating,
+        }
+
+    def _debug_drop_zone_at(self, global_pos):
+        parent = self.centralWidget() or self
+        local = parent.mapFromGlobal(global_pos)
+        rects = self._debug_drop_zone_rects()
+        for zone in ("left", "right", "bottom", "center", "floating"):
+            if rects.get(zone, QRect()).contains(local):
+                return zone
+        return "floating"
+
+    def _debug_pane_at_global_pos(self, global_pos):
+        for pane in self.debug_panes:
+            if pane.isVisible() and QRect(pane.mapToGlobal(QPoint(0, 0)), pane.size()).contains(global_pos):
+                return pane
+        return None
+
+    def _update_debug_drop_overlay(self, global_pos):
+        overlay = self._ensure_debug_drop_overlay()
+        rects = self._debug_drop_zone_rects()
+        zone = self._debug_drop_zone_at(global_pos)
+        target_pane = self._debug_pane_at_global_pos(global_pos)
+        if self._debug_tab_drag is not None:
+            self._debug_tab_drag["zone"] = zone
+            self._debug_tab_drag["target_pane"] = target_pane or self._debug_tab_drag.get("pane")
+        overlay.set_drop_state(zone, rects)
+        overlay.show()
+
+    def _hide_debug_drop_overlay(self):
+        if self._debug_drop_overlay is not None:
+            self._debug_drop_overlay.hide()
 
     def _target_button_text(self):
         return f"Target: {self.target_type}" if self.target_type else "Target: Auto"
@@ -1220,18 +1454,723 @@ class DebuggerWindow(QMainWindow):
     def _invalidate_scope_session(self):
         self.scope_session_id = self._next_scope_session_id()
 
-    def _make_icon_button(self, text, tooltip, slot, object_name="IconToolButton", size=30):
+    def _icon_color_name(self, accent=False, warn=False):
+        if warn:
+            return "#e06c75" if self.is_dark_mode else "#dc2626"
+        if accent:
+            return "#61afef" if self.is_dark_mode else "#2563eb"
+        return "#abb2bf" if self.is_dark_mode else "#4b5565"
+
+    def _icon_provider(self):
+        if hasattr(self, "_qtawesome_provider"):
+            return self._qtawesome_provider
+        try:
+            import qtawesome as qta
+            self._qtawesome_provider = qta
+        except Exception:
+            self._qtawesome_provider = None
+        return self._qtawesome_provider
+
+    def _icon_font_family(self):
+        if hasattr(self, "_icon_font_family_name"):
+            return self._icon_font_family_name
+
+        for path in (
+            r"C:\Windows\Fonts\SegoeIcons.ttf",
+            r"C:\Windows\Fonts\segmdl2.ttf",
+        ):
+            if not os.path.exists(path):
+                continue
+            font_id = QFontDatabase.addApplicationFont(path)
+            if font_id < 0:
+                continue
+            families = QFontDatabase.applicationFontFamilies(font_id)
+            if families:
+                self._icon_font_family_name = families[0]
+                return self._icon_font_family_name
+
+        self._icon_font_family_name = ""
+        return self._icon_font_family_name
+
+    def _icon_library_name(self, kind):
+        return {
+            "project": "msc.folder",
+            "symbols": "msc.list-tree",
+            "watch": "msc.eye-watch",
+            "peripheral": "msc.chip",
+            "debug": "msc.debug-alt",
+            "build": "msc.tools",
+            "flash": "msc.cloud-download",
+            "start": "msc.debug-start",
+            "stop": "msc.debug-stop",
+            "scope": "msc.graph-line",
+            "light": "msc.lightbulb",
+            "dark": "msc.color-mode",
+            "load_svd": "msc.cloud-download",
+            "reload": "msc.repo-sync",
+            "refresh": "msc.refresh",
+            "continue": "msc.debug-continue",
+            "halt": "msc.debug-pause",
+            "step_over": "msc.debug-step-over",
+            "step_into": "msc.debug-step-into",
+            "step_out": "msc.debug-step-out",
+            "reset": "msc.debug-restart",
+            "split_right": "msc.split-horizontal",
+            "split_down": "msc.split-vertical",
+            "float": "msc.multiple-windows",
+            "restore": "msc.add",
+            "minimize": "msc.chrome-minimize",
+            "maximize": "msc.chrome-maximize",
+            "close": "msc.chrome-close",
+        }.get(str(kind))
+
+    def _font_icon_text(self, kind):
+        return {
+            "project": "\uE838",
+            "symbols": "\uE8FD",
+            "watch": "\uE890",
+            "peripheral": "\uE772",
+            "debug": "\uE756",
+            "build": "\uE90F",
+            "flash": "\uE945",
+            "start": "\uE768",
+            "stop": "\uE71A",
+            "scope": "\uE9D9",
+            "light": "\uE706",
+            "dark": "\uE708",
+            "load_svd": "\uE8E5",
+            "reload": "\uE72C",
+            "refresh": "\uE72C",
+            "continue": "\uE768",
+            "halt": "\uE769",
+            "step_over": "\uE7A6",
+            "step_into": "\uE74B",
+            "step_out": "\uE74A",
+            "reset": "\uE72C",
+            "split_right": "◫",
+            "split_down": "▤",
+            "float": "\uE8A7",
+            "restore": "\uE73F",
+            "minimize": "\uE738",
+            "maximize": "\uE740",
+            "close": "\uE711",
+        }.get(str(kind), "")
+
+    def _unicode_icon_text(self, kind):
+        return {
+            "project": "▰",
+            "symbols": "☷",
+            "watch": "◉",
+            "peripheral": "▣",
+            "debug": "▷",
+            "build": "⚒",
+            "flash": "⚡",
+            "start": "▶",
+            "stop": "■",
+            "scope": "⌁",
+            "light": "☼",
+            "dark": "☾",
+            "load_svd": "⇩",
+            "reload": "↻",
+            "refresh": "↻",
+            "continue": "▶",
+            "halt": "⏸",
+            "step_over": "↷",
+            "step_into": "↓",
+            "step_out": "↑",
+            "reset": "↻",
+            "split_right": "◫",
+            "split_down": "▤",
+            "float": "↗",
+            "restore": "+",
+            "minimize": "−",
+            "maximize": "□",
+            "close": "×",
+        }.get(str(kind), "")
+
+    def _apply_icon_text_font(self, btn, logical_size, use_icon_font):
+        family = self._icon_font_family() if use_icon_font else ""
+        if not family:
+            family = "Segoe UI Symbol"
+        font = btn.font()
+        font.setFamily(family)
+        font.setPointSize(max(9, int(logical_size * 0.72)))
+        font.setBold(btn.objectName() == "ActivityButton")
+        btn.setFont(font)
+
+    def _make_library_icon(self, kind, accent=False, warn=False, color=None):
+        provider = self._icon_provider()
+        name = self._icon_library_name(kind)
+        if provider is None or not name:
+            return QIcon()
+        try:
+            return provider.icon(name, color=color or self._icon_color_name(accent=accent, warn=warn))
+        except Exception:
+            return QIcon()
+
+    def _apply_button_icon(self, btn):
+        kind = btn.property("iconKind")
+        if not kind:
+            return
+        logical_size = btn.property("iconLogicalSize")
+        if logical_size is None:
+            logical_size = 22 if btn.objectName() == "ActivityButton" else max(16, min(20, btn.width() - 8))
+        logical_size = int(logical_size)
+        color = btn.property("iconColor")
+        icon = self._make_library_icon(
+            str(kind),
+            bool(btn.property("iconAccent")),
+            bool(btn.property("iconWarn")),
+            str(color) if color else None,
+        )
+        if not icon.isNull():
+            btn.setText("")
+            btn.setIcon(icon)
+            btn.setIconSize(QSize(logical_size, logical_size))
+            return
+
+        btn.setIcon(QIcon())
+        has_icon_font = bool(self._icon_font_family())
+        btn.setText(self._font_icon_text(kind) if has_icon_font else self._unicode_icon_text(kind))
+        self._apply_icon_text_font(btn, logical_size, has_icon_font)
+
+    def refresh_window_icons(self):
+        self._sync_theme_button_icon()
+        btn_monitor = getattr(self, "btn_monitor", None)
+        if btn_monitor is not None and btn_monitor.objectName() == "TopIconButtonRun":
+            btn_monitor.setProperty("iconColor", "#ffffff")
+        for btn in self.findChildren(QPushButton):
+            self._apply_button_icon(btn)
+
+    def _sync_theme_button_icon(self):
+        btn = getattr(self, "btn_theme", None)
+        if btn is not None:
+            btn.setProperty("iconKind", "light" if self.is_dark_mode else "dark")
+            btn.setText("")
+
+    def _set_monitor_button_running(self, running):
+        btn = getattr(self, "btn_monitor", None)
+        if btn is None:
+            return
+        if running:
+            btn.setObjectName("TopIconButtonStop")
+            btn.setProperty("iconKind", "stop")
+            btn.setProperty("iconColor", "#ffffff")
+            btn.setToolTip("Stop Monitor")
+        else:
+            btn.setObjectName("TopIconButtonRun")
+            btn.setProperty("iconKind", "start")
+            btn.setProperty("iconColor", "#ffffff")
+            btn.setToolTip("Start Monitor")
+        btn.setText("")
+        self._apply_button_icon(btn)
+
+    def _make_icon_button(self, text, tooltip, slot, object_name="IconToolButton", size=30, icon_kind=None, accent=False, warn=False):
         btn = QPushButton(text)
         btn.setObjectName(object_name)
         btn.setToolTip(tooltip)
         btn.setFixedSize(size, size)
         btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        if icon_kind:
+            btn.setText("")
+            btn.setProperty("iconKind", icon_kind)
+            btn.setProperty("iconAccent", bool(accent))
+            btn.setProperty("iconWarn", bool(warn or object_name == "IconToolButtonWarn"))
+            btn.setProperty("iconLogicalSize", max(16, min(20, size - 8)))
+            self._apply_button_icon(btn)
         btn.clicked.connect(slot)
         return btn
+
+    def _make_top_icon_button(self, icon_kind, tooltip, slot, object_name="TopIconButton", size=32, icon_color=None, accent=False, warn=False):
+        btn = QPushButton("")
+        btn.setObjectName(object_name or "TopIconButton")
+        btn.setToolTip(tooltip)
+        btn.setFixedSize(size, size)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.setProperty("iconKind", icon_kind)
+        btn.setProperty("iconAccent", bool(accent))
+        btn.setProperty("iconWarn", bool(warn))
+        btn.setProperty("iconLogicalSize", max(18, min(21, size - 10)))
+        if icon_color:
+            btn.setProperty("iconColor", icon_color)
+        self._apply_button_icon(btn)
+        btn.clicked.connect(slot)
+        return btn
+
+    def _make_activity_button(self, text, tooltip, slot, icon_kind=None):
+        btn = QPushButton(text)
+        btn.setObjectName("ActivityButton")
+        btn.setToolTip(tooltip)
+        btn.setCheckable(True)
+        btn.setFixedSize(36, 36)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        if icon_kind:
+            btn.setText("")
+            btn.setProperty("iconKind", icon_kind)
+            btn.setProperty("iconAccent", True)
+            btn.setProperty("iconLogicalSize", 22)
+            self._apply_button_icon(btn)
+        btn.clicked.connect(slot)
+        return btn
+
+    def _make_toolbar_separator(self):
+        line = QFrame()
+        line.setObjectName("ToolbarSeparator")
+        line.setFrameShape(QFrame.Shape.VLine)
+        line.setFixedHeight(20)
+        return line
 
     def _configure_splitter(self, splitter):
         splitter.setHandleWidth(6)
         splitter.setChildrenCollapsible(False)
+
+    def _configure_debug_splitter(self, splitter):
+        splitter.setObjectName("DebugContentSplitter")
+        splitter.setHandleWidth(6)
+        splitter.setChildrenCollapsible(True)
+        splitter.setMinimumHeight(0)
+        splitter.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+
+    def _create_debug_tab_pane(self):
+        pane = QTabWidget()
+        pane.setObjectName("DebugTabPane")
+        pane.setTabsClosable(False)
+        pane.setMovable(True)
+        pane.setMinimumHeight(0)
+        pane.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        pane.tabBar().setObjectName("DebugTabBar")
+        pane.tabBar().installEventFilter(self)
+        pane.currentChanged.connect(lambda *_, p=pane: self._set_active_debug_pane(p))
+        pane.tabCloseRequested.connect(lambda index, p=pane: self.close_debug_tab(p, index))
+        pane.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        pane.customContextMenuRequested.connect(lambda pos, p=pane: self.show_debug_pane_menu(p, pos))
+        self.debug_panes.append(pane)
+        self.active_debug_tabs = pane
+        return pane
+
+    def _set_active_debug_pane(self, pane):
+        if pane in self.debug_panes:
+            self.active_debug_tabs = pane
+
+    def current_debug_pane(self):
+        if self.active_debug_tabs in self.debug_panes:
+            return self.active_debug_tabs
+        return self.debug_panes[0] if self.debug_panes else None
+
+    def add_debug_tab(self, widget, title, pane=None, tooltip=""):
+        pane = pane if pane in self.debug_panes else self.current_debug_pane()
+        if pane is None:
+            pane = self._create_debug_tab_pane()
+            self.debug_root_splitter.addWidget(pane)
+        index = pane.addTab(widget, title)
+        if tooltip:
+            pane.setTabToolTip(index, tooltip)
+        self._install_debug_tab_close_button(pane, index, widget)
+        pane.setCurrentIndex(index)
+        self.active_debug_tabs = pane
+        return index
+
+    def _install_debug_tab_close_button(self, pane, index, widget):
+        tab_bar = pane.tabBar()
+        btn = self._make_icon_button(
+            "", "Close view",
+            lambda checked=False, p=pane, w=widget: self.close_debug_tab(p, p.indexOf(w)),
+            object_name="IconToolButtonWarn",
+            size=18,
+            icon_kind="close",
+            warn=True,
+        )
+        btn.setFixedSize(18, 18)
+        btn.setProperty("iconLogicalSize", 12)
+        self._apply_button_icon(btn)
+        tab_bar.setTabButton(index, QTabBar.ButtonPosition.RightSide, btn)
+
+    def _take_debug_tab(self, pane, index):
+        if pane not in self.debug_panes or index < 0 or index >= pane.count():
+            return None
+        widget = pane.widget(index)
+        tab = {
+            "widget": widget,
+            "title": pane.tabText(index),
+            "tooltip": pane.tabToolTip(index),
+            "icon": pane.tabIcon(index),
+            "source_pane": pane,
+        }
+        pane.removeTab(index)
+        return tab
+
+    def _take_debug_tab_widget(self, pane, widget):
+        if pane not in self.debug_panes or widget is None:
+            return None
+        return self._take_debug_tab(pane, pane.indexOf(widget))
+
+    def _add_debug_tab_record(self, tab, pane=None):
+        if not tab:
+            return None, -1
+        target = pane if pane in self.debug_panes else self.current_debug_pane()
+        index = self.add_debug_tab(tab["widget"], tab["title"], target, tab["tooltip"])
+        target = target if target in self.debug_panes else self.current_debug_pane()
+        if target is not None and not tab["icon"].isNull():
+            target.setTabIcon(index, tab["icon"])
+        return target, index
+
+    def _float_debug_tab_record(self, tab, previous_pane=None):
+        if not tab:
+            return None
+        dialog = FloatingDebugDialog(self, tab["widget"], tab["title"], previous_pane=previous_pane)
+        self.debug_floating_dialogs.append(dialog)
+        dialog.show()
+        return dialog
+
+    def _insert_debug_pane_next_to(self, source_pane, new_pane, orientation, after=True):
+        parent = source_pane.parentWidget()
+        if isinstance(parent, QSplitter) and parent.orientation() == orientation:
+            index = parent.indexOf(source_pane)
+            parent.insertWidget(index + (1 if after else 0), new_pane)
+            parent.setSizes([1] * parent.count())
+            return
+
+        if isinstance(parent, QSplitter):
+            index = parent.indexOf(source_pane)
+            nested = QSplitter(orientation)
+            self._configure_debug_splitter(nested)
+            source_pane.setParent(None)
+            parent.insertWidget(index, nested)
+            if after:
+                nested.addWidget(source_pane)
+                nested.addWidget(new_pane)
+            else:
+                nested.addWidget(new_pane)
+                nested.addWidget(source_pane)
+            nested.setSizes([1, 1])
+            return
+
+        self.debug_root_splitter.addWidget(new_pane)
+
+    def split_current_debug_tab(self, orientation):
+        pane = self.current_debug_pane()
+        if pane is None or pane.count() <= 0:
+            return
+        tab = self._take_debug_tab(pane, pane.currentIndex())
+        if not tab:
+            return
+        new_pane = self._create_debug_tab_pane()
+        self._insert_debug_pane_next_to(pane, new_pane, orientation)
+        self._add_debug_tab_record(tab, new_pane)
+        self.active_debug_tabs = new_pane
+        self._remove_debug_pane_if_empty(pane)
+
+    def move_debug_tab_to_zone(self, source_pane, widget, zone, target_pane=None, global_pos=None):
+        if source_pane not in self.debug_panes or widget is None:
+            return
+        target_pane = target_pane if target_pane in self.debug_panes else source_pane
+        zone = zone if zone in {"left", "right", "bottom", "center", "floating"} else "center"
+
+        if zone == "center" and target_pane is source_pane:
+            index = source_pane.indexOf(widget)
+            if index >= 0:
+                source_pane.setCurrentIndex(index)
+                self.active_debug_tabs = source_pane
+            return
+
+        tab = self._take_debug_tab_widget(source_pane, widget)
+        if not tab:
+            return
+
+        if zone == "floating":
+            self._float_debug_tab_record(tab, previous_pane=source_pane)
+            self._remove_debug_pane_if_empty(source_pane)
+            self.active_debug_tabs = self.current_debug_pane()
+            return
+
+        if zone == "center":
+            self._add_debug_tab_record(tab, target_pane)
+            self._remove_debug_pane_if_empty(source_pane)
+            self.show_debug_tool_window()
+            return
+
+        orientation = Qt.Orientation.Vertical if zone == "bottom" else Qt.Orientation.Horizontal
+        insert_after = zone != "left"
+        new_pane = self._create_debug_tab_pane()
+        anchor = target_pane if target_pane in self.debug_panes else source_pane
+        self._insert_debug_pane_next_to(anchor, new_pane, orientation, after=insert_after)
+        self._add_debug_tab_record(tab, new_pane)
+        self._remove_debug_pane_if_empty(source_pane)
+        self.active_debug_tabs = new_pane
+        self.show_debug_tool_window()
+
+    def split_debug_tab_right(self):
+        self.split_current_debug_tab(Qt.Orientation.Horizontal)
+
+    def split_debug_tab_down(self):
+        self.split_current_debug_tab(Qt.Orientation.Vertical)
+
+    def _remove_debug_pane_if_empty(self, pane):
+        if pane not in self.debug_panes or pane.count() > 0:
+            return
+        if len(self.debug_panes) <= 1:
+            return
+        self.debug_panes.remove(pane)
+        if self.active_debug_tabs is pane:
+            self.active_debug_tabs = self.debug_panes[0] if self.debug_panes else None
+        pane.setParent(None)
+        pane.deleteLater()
+
+    def close_debug_tab(self, pane, index):
+        tab = self._take_debug_tab(pane, index)
+        if not tab:
+            return
+        self.closed_debug_tabs.append(tab)
+        self._remove_debug_pane_if_empty(pane)
+        self.statusBar().showMessage(f"Closed debug view: {tab['title']}", 2000)
+
+    def close_current_debug_tab(self):
+        pane = self.current_debug_pane()
+        if pane is not None:
+            self.close_debug_tab(pane, pane.currentIndex())
+
+    def show_debug_pane_menu(self, pane, pos):
+        self._set_active_debug_pane(pane)
+        menu = QMenu(self)
+        menu.addAction("Split Right", self.split_debug_tab_right)
+        menu.addAction("Split Down", self.split_debug_tab_down)
+        menu.addAction("Pop Out", self.float_current_debug_tab)
+        menu.addSeparator()
+        menu.addAction("Close View", self.close_current_debug_tab)
+        menu.addAction("Restore Closed View...", self.show_restore_debug_menu)
+        menu.addSeparator()
+        menu.addAction("Hide Debug Window", self.hide_debug_tool_window)
+        menu.exec(pane.mapToGlobal(pos))
+
+    def show_restore_debug_menu(self):
+        if not self.closed_debug_tabs:
+            self.statusBar().showMessage("No closed debug views", 1500)
+            return
+        menu = QMenu(self)
+        for idx, tab in enumerate(reversed(self.closed_debug_tabs)):
+            original_index = len(self.closed_debug_tabs) - 1 - idx
+            menu.addAction(tab["title"], lambda checked=False, i=original_index: self.restore_debug_tab(i))
+        button = getattr(self, "btn_debug_restore", None)
+        if button:
+            menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        else:
+            menu.exec(self.mapToGlobal(self.rect().center()))
+
+    def restore_debug_tab(self, index=None):
+        if not self.closed_debug_tabs:
+            return
+        if index is None:
+            index = len(self.closed_debug_tabs) - 1
+        if index < 0 or index >= len(self.closed_debug_tabs):
+            return
+        tab = self.closed_debug_tabs.pop(index)
+        pane = self.current_debug_pane()
+        tab_index = self.add_debug_tab(tab["widget"], tab["title"], pane, tab["tooltip"])
+        target = pane or self.current_debug_pane()
+        if target is not None and not tab["icon"].isNull():
+            target.setTabIcon(tab_index, tab["icon"])
+        self.show_debug_tool_window()
+
+    def float_current_debug_tab(self):
+        pane = self.current_debug_pane()
+        if pane is None or pane.count() <= 0:
+            return
+        tab = self._take_debug_tab(pane, pane.currentIndex())
+        if not tab:
+            return
+        dialog = FloatingDebugDialog(self, tab["widget"], tab["title"], previous_pane=pane)
+        self.debug_floating_dialogs.append(dialog)
+        self._remove_debug_pane_if_empty(pane)
+        dialog.show()
+        self.active_debug_tabs = self.current_debug_pane()
+
+    def restore_floating_debug_widget(self, dialog):
+        widget = getattr(dialog, "widget", None)
+        if widget is None:
+            return
+        if dialog in self.debug_floating_dialogs:
+            self.debug_floating_dialogs.remove(dialog)
+        target = dialog.previous_pane if dialog.previous_pane in self.debug_panes else self.current_debug_pane()
+        dialog._restoring = True
+        dialog.widget = None
+        if dialog.layout():
+            dialog.layout().removeWidget(widget)
+        widget.setParent(None)
+        self.add_debug_tab(widget, dialog.title, target)
+        dialog.deleteLater()
+
+    def activate_debug_widget(self, widget):
+        for pane in list(self.debug_panes):
+            index = pane.indexOf(widget)
+            if index >= 0:
+                pane.setCurrentIndex(index)
+                self.active_debug_tabs = pane
+                return True
+        for dialog in list(self.debug_floating_dialogs):
+            if getattr(dialog, "widget", None) is widget:
+                dialog.raise_()
+                dialog.activateWindow()
+                return True
+        for index, tab in enumerate(list(self.closed_debug_tabs)):
+            if tab.get("widget") is widget:
+                self.restore_debug_tab(index)
+                return self.activate_debug_widget(widget)
+        return False
+
+    def hide_debug_tool_window(self):
+        if not hasattr(self, "debug_panel") or not self.debug_panel.isVisible():
+            return
+        self._last_debug_sizes = self.middle_splitter.sizes()
+        self.debug_panel.hide()
+        self.middle_splitter.setSizes([max(1, sum(self._last_debug_sizes)), 0])
+        self.update_activity_buttons()
+
+    def show_debug_tool_window(self):
+        if not hasattr(self, "debug_panel"):
+            return
+        self.debug_panel.show()
+        if self._last_debug_sizes and len(self._last_debug_sizes) >= 2 and self._last_debug_sizes[1] > 0:
+            self.middle_splitter.setSizes(self._last_debug_sizes)
+        else:
+            total = max(600, self.middle_splitter.height())
+            editor_min = self.editor_container.minimumHeight() if hasattr(self, "editor_container") else 100
+            debug_height = max(220, total // 3)
+            self.middle_splitter.setSizes([max(editor_min, total - debug_height), debug_height])
+        self.update_activity_buttons()
+
+    def toggle_debug_tool_window(self):
+        if hasattr(self, "debug_panel") and self.debug_panel.isVisible():
+            self.hide_debug_tool_window()
+        else:
+            self.show_debug_tool_window()
+
+    def maximize_debug_tool_window(self):
+        if not hasattr(self, "debug_panel"):
+            return
+        self.show_debug_tool_window()
+        total = max(300, self.middle_splitter.height())
+        editor_min = self.editor_container.minimumHeight() if hasattr(self, "editor_container") else 100
+        self.middle_splitter.setSizes([editor_min, max(80, total - editor_min)])
+
+    def minimize_debug_tool_window(self):
+        if not hasattr(self, "debug_panel"):
+            return
+        self.show_debug_tool_window()
+        total = max(300, self.middle_splitter.height())
+        self.middle_splitter.setSizes([max(1, total - self.debug_panel.minimumHeight()), self.debug_panel.minimumHeight()])
+
+    def update_editor_container_minimum_height(self):
+        if not hasattr(self, "editor_container"):
+            return
+        line_height = max(16, create_code_font(self.editor_font_size).pointSize() + 8)
+        self.editor_container.setMinimumHeight(max(84, line_height * 3 + 42))
+
+    def update_activity_buttons(self):
+        if hasattr(self, "btn_activity_project") and hasattr(self, "left_tabs"):
+            self.btn_activity_project.setChecked(
+                self.left_tabs.isVisible() and self.left_tabs.currentIndex() == 0
+            )
+        if hasattr(self, "btn_activity_symbols") and hasattr(self, "left_tabs"):
+            self.btn_activity_symbols.setChecked(
+                self.left_tabs.isVisible() and self.left_tabs.currentIndex() == 1
+            )
+        if hasattr(self, "btn_activity_watch") and hasattr(self, "right_tool_tabs"):
+            self.btn_activity_watch.setChecked(
+                self.right_tool_tabs.isVisible() and self.right_tool_tabs.currentIndex() == 0
+            )
+        if hasattr(self, "btn_activity_svd") and hasattr(self, "right_tool_tabs"):
+            self.btn_activity_svd.setChecked(
+                self.right_tool_tabs.isVisible() and self.right_tool_tabs.currentIndex() == 1
+            )
+        if hasattr(self, "btn_activity_debug") and hasattr(self, "debug_panel"):
+            self.btn_activity_debug.setChecked(self.debug_panel.isVisible())
+
+    def show_left_tool_window(self, tab_index=0):
+        if not hasattr(self, "left_tabs"):
+            return
+        self.left_tabs.setCurrentIndex(max(0, min(int(tab_index), self.left_tabs.count() - 1)))
+        self.left_tabs.show()
+        sizes = self.main_splitter.sizes()
+        if len(sizes) >= 4 and sizes[1] <= 12:
+            total = max(900, sum(sizes))
+            left_bar = self.left_activity_bar.width() if hasattr(self, "left_activity_bar") else 44
+            right_bar = self.right_activity_bar.width() if hasattr(self, "right_activity_bar") else 44
+            self.main_splitter.setSizes([left_bar, 260, max(360, total - left_bar - right_bar - 260), right_bar])
+        elif len(sizes) >= 3 and sizes[1] <= 12:
+            total = max(900, sum(sizes))
+            self.main_splitter.setSizes([44, 260, max(300, total - 304)])
+        self.update_activity_buttons()
+
+    def hide_left_tool_window(self):
+        if not hasattr(self, "left_tabs"):
+            return
+        self.left_tabs.hide()
+        self.update_activity_buttons()
+
+    def toggle_left_tool_window(self, tab_index=0):
+        if not hasattr(self, "left_tabs"):
+            return
+        if self.left_tabs.isVisible() and self.left_tabs.currentIndex() == tab_index:
+            self.hide_left_tool_window()
+        else:
+            self.show_left_tool_window(tab_index)
+
+    def toggle_project_tool_window(self):
+        self.toggle_left_tool_window(0)
+
+    def toggle_symbols_tool_window(self):
+        self.toggle_left_tool_window(1)
+
+    def show_right_tool_window(self, tab_index=0):
+        if not hasattr(self, "right_tool_tabs"):
+            return
+        self.right_tool_tabs.setCurrentIndex(max(0, min(int(tab_index), self.right_tool_tabs.count() - 1)))
+        self.right_tool_tabs.show()
+        sizes = self.right_splitter.sizes()
+        if len(sizes) >= 2 and sizes[1] <= 12:
+            total = max(700, sum(sizes))
+            width = max(220, min(int(self._last_right_tool_width or 300), max(220, total - 320)))
+            self.right_splitter.setSizes([max(320, total - width), width])
+        self.update_activity_buttons()
+
+    def hide_right_tool_window(self):
+        if not hasattr(self, "right_tool_tabs") or not self.right_tool_tabs.isVisible():
+            return
+        sizes = self.right_splitter.sizes()
+        if len(sizes) >= 2 and sizes[1] > 12:
+            self._last_right_tool_width = sizes[1]
+        self.right_tool_tabs.hide()
+        if len(sizes) >= 2:
+            self.right_splitter.setSizes([max(1, sum(sizes)), 0])
+        self.update_activity_buttons()
+
+    def toggle_right_tool_window(self, tab_index=0):
+        if not hasattr(self, "right_tool_tabs"):
+            return
+        if self.right_tool_tabs.isVisible() and self.right_tool_tabs.currentIndex() == tab_index:
+            self.hide_right_tool_window()
+        else:
+            self.show_right_tool_window(tab_index)
+
+    def show_watch_tool_window(self):
+        self.show_right_tool_window(0)
+
+    def hide_watch_tool_window(self):
+        if hasattr(self, "right_tool_tabs") and self.right_tool_tabs.currentIndex() == 0:
+            self.hide_right_tool_window()
+
+    def toggle_watch_tool_window(self):
+        self.toggle_right_tool_window(0)
+
+    def show_svd_tool_window(self):
+        self.show_right_tool_window(1)
+
+    def hide_svd_tool_window(self):
+        if hasattr(self, "right_tool_tabs") and self.right_tool_tabs.currentIndex() == 1:
+            self.hide_right_tool_window()
+
+    def toggle_svd_tool_window(self):
+        self.toggle_right_tool_window(1)
 
     # ----------------- UI 布局构建 -----------------
     def create_find_bar(self):
@@ -1288,7 +2227,7 @@ class DebuggerWindow(QMainWindow):
             layout.addWidget(widget)
             widget.setVisible(False)
 
-        self.btn_find_close = self._make_icon_button("x", "Close search (Esc)", self.hide_find_bar, size=24)
+        self.btn_find_close = self._make_icon_button("", "Close search (Esc)", self.hide_find_bar, size=24, icon_kind="close", warn=True)
         layout.addWidget(self.btn_find_close)
 
         shortcut_next = QShortcut(QKeySequence("Return"), self.find_bar)
@@ -1356,32 +2295,28 @@ class DebuggerWindow(QMainWindow):
         self.cb_build_type.addItems(["Debug", "Release", "MinSizeRel"])
         row1.addWidget(self.cb_build_type)
 
-        self.btn_build = QPushButton("Build")
-        self.btn_build.setToolTip("Build Project (Ctrl+B)")
-        self.btn_build.setObjectName("btn_reset") # 借用样式颜色
-        self.btn_build.clicked.connect(self.start_build)
+        self.btn_build = self._make_top_icon_button(
+            "build", "Build Project (Ctrl+B)", self.start_build,
+            object_name="TopIconButtonBuild"
+        )
         row1.addWidget(self.btn_build)
 
-        self.btn_flash = QPushButton("Flash")
-        self.btn_flash.setToolTip("Flash Target")
-        self.btn_flash.setObjectName("btn_flash")
-        self.btn_flash.clicked.connect(self.start_flash)
+        self.btn_flash = self._make_top_icon_button(
+            "flash", "Flash Target", self.start_flash,
+            object_name="TopIconButtonDownload", icon_color="#ffffff"
+        )
         row1.addWidget(self.btn_flash)
 
-        self.btn_monitor = QPushButton("Start")
-        self.btn_monitor.setToolTip("Start/Stop Monitor")
-        self.btn_monitor.setObjectName("btn_monitor")
-        self.btn_monitor.clicked.connect(self.toggle_monitor)
+        self.btn_monitor = self._make_top_icon_button(
+            "start", "Start/Stop Monitor", self.toggle_monitor,
+            object_name="TopIconButtonRun", icon_color="#ffffff"
+        )
         row1.addWidget(self.btn_monitor)
 
-        self.btn_scope = QPushButton("Scope")
-        self.btn_scope.setToolTip("Open Oscilloscope")
-        self.btn_scope.clicked.connect(self.open_scope)
+        self.btn_scope = self._make_top_icon_button("scope", "Open Oscilloscope", self.open_scope)
         row1.addWidget(self.btn_scope)
 
-        self.btn_theme = QPushButton("Light")
-        self.btn_theme.setToolTip("Toggle Theme")
-        self.btn_theme.clicked.connect(self.toggle_theme)
+        self.btn_theme = self._make_top_icon_button("light", "Toggle Theme", self.toggle_theme)
         row1.addWidget(self.btn_theme)
 
         toolbar_layout.addLayout(row1)
@@ -1423,9 +2358,30 @@ class DebuggerWindow(QMainWindow):
         self._configure_splitter(self.main_splitter)
         main_layout.addWidget(self.main_splitter, stretch=1)
 
+        self.left_activity_bar = QFrame()
+        self.left_activity_bar.setObjectName("LeftActivityBar")
+        self.left_activity_bar.setFixedWidth(44)
+        self.activity_bar = self.left_activity_bar
+        left_activity_layout = QVBoxLayout(self.left_activity_bar)
+        left_activity_layout.setContentsMargins(4, 6, 4, 6)
+        left_activity_layout.setSpacing(6)
+
+        self.btn_activity_project = self._make_activity_button("", "Project", self.toggle_project_tool_window, "project")
+        left_activity_layout.addWidget(self.btn_activity_project)
+        self.btn_activity_symbols = self._make_activity_button("", "Symbols", self.toggle_symbols_tool_window, "symbols")
+        left_activity_layout.addWidget(self.btn_activity_symbols)
+        left_activity_layout.addStretch()
+        self.btn_activity_debug = self._make_activity_button("", "Debug", self.toggle_debug_tool_window, "debug")
+        left_activity_layout.addWidget(self.btn_activity_debug)
+
+        self.main_splitter.addWidget(self.left_activity_bar)
+
         # -- Left Column Tabs (File Tree & Symbol List) --
         self.left_tabs = QTabWidget()
+        self.left_tabs.setObjectName("ToolWindowTabs")
         self.left_tabs.setMinimumWidth(120)
+        self.left_tabs.currentChanged.connect(lambda *_: self.update_activity_buttons())
+        self.left_tabs.tabBar().hide()
         
         # Tab 1: File System Tree
         self.file_model = QFileSystemModel()
@@ -1464,6 +2420,19 @@ class DebuggerWindow(QMainWindow):
         self._configure_splitter(self.right_splitter)
         self.main_splitter.addWidget(self.right_splitter)
 
+        self.right_activity_bar = QFrame()
+        self.right_activity_bar.setObjectName("RightActivityBar")
+        self.right_activity_bar.setFixedWidth(44)
+        right_activity_layout = QVBoxLayout(self.right_activity_bar)
+        right_activity_layout.setContentsMargins(4, 6, 4, 6)
+        right_activity_layout.setSpacing(6)
+        self.btn_activity_watch = self._make_activity_button("", "Watch", self.toggle_watch_tool_window, "watch")
+        right_activity_layout.addWidget(self.btn_activity_watch)
+        self.btn_activity_svd = self._make_activity_button("", "Peripheral Registers", self.toggle_svd_tool_window, "peripheral")
+        right_activity_layout.addWidget(self.btn_activity_svd)
+        right_activity_layout.addStretch()
+        self.main_splitter.addWidget(self.right_activity_bar)
+
         # -- Middle Panel (Editor & Debug Panel) --
         self.middle_splitter = QSplitter(Qt.Orientation.Vertical)
         self._configure_splitter(self.middle_splitter)
@@ -1489,6 +2458,8 @@ class DebuggerWindow(QMainWindow):
         # Debug tool window: compact controls + debug tabs
         self.debug_panel = QFrame()
         self.debug_panel.setObjectName("DebugPanel")
+        self.debug_panel.setMinimumHeight(34)
+        self.debug_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         debug_panel_layout = QVBoxLayout(self.debug_panel)
         debug_panel_layout.setContentsMargins(0, 0, 0, 0)
         debug_panel_layout.setSpacing(0)
@@ -1500,36 +2471,56 @@ class DebuggerWindow(QMainWindow):
         lbl_debug.setObjectName("DebugToolTitle")
         debug_toolbar.addWidget(lbl_debug)
 
-        self.btn_continue = self._make_icon_button("▶", "Continue (F5)", self.continue_run)
+        self.btn_continue = self._make_icon_button("", "Continue (F5)", self.continue_run, icon_kind="continue", accent=True)
         debug_toolbar.addWidget(self.btn_continue)
 
-        self.btn_halt = self._make_icon_button("⏸", "Halt Target", self.halt_target, "IconToolButtonWarn")
+        self.btn_halt = self._make_icon_button("", "Halt Target", self.halt_target, "IconToolButtonWarn", icon_kind="halt", warn=True)
         debug_toolbar.addWidget(self.btn_halt)
 
-        self.btn_step_over = self._make_icon_button("↷", "Step Over (F10)", self.step_over)
+        self.btn_step_over = self._make_icon_button("", "Step Over (F10)", self.step_over, icon_kind="step_over")
         debug_toolbar.addWidget(self.btn_step_over)
 
-        self.btn_step_into = self._make_icon_button("↓", "Step Into (F11)", self.step_into)
+        self.btn_step_into = self._make_icon_button("", "Step Into (F11)", self.step_into, icon_kind="step_into")
         debug_toolbar.addWidget(self.btn_step_into)
 
-        self.btn_step_out = self._make_icon_button("↑", "Step Out (Shift+F11)", self.step_out)
+        self.btn_step_out = self._make_icon_button("", "Step Out (Shift+F11)", self.step_out, icon_kind="step_out")
         debug_toolbar.addWidget(self.btn_step_out)
 
-        self.btn_reset = self._make_icon_button("↻", "Reset Target", self.on_reset_click, "IconToolButtonAccent")
+        self.btn_reset = self._make_icon_button("", "Reset Target", self.on_reset_click, "IconToolButtonAccent", icon_kind="reset", accent=True)
         debug_toolbar.addWidget(self.btn_reset)
 
+        debug_toolbar.addWidget(self._make_toolbar_separator())
         debug_toolbar.addStretch()
+        self.btn_debug_split_right = self._make_icon_button("", "Split current debug view right", self.split_debug_tab_right, size=26, icon_kind="split_right")
+        debug_toolbar.addWidget(self.btn_debug_split_right)
+        self.btn_debug_split_down = self._make_icon_button("", "Split current debug view down", self.split_debug_tab_down, size=26, icon_kind="split_down")
+        debug_toolbar.addWidget(self.btn_debug_split_down)
+        self.btn_debug_float = self._make_icon_button("", "Pop out current debug view", self.float_current_debug_tab, size=26, icon_kind="float")
+        debug_toolbar.addWidget(self.btn_debug_float)
+        self.btn_debug_restore = self._make_icon_button("", "Restore closed debug view", self.show_restore_debug_menu, size=26, icon_kind="restore")
+        debug_toolbar.addWidget(self.btn_debug_restore)
+        debug_toolbar.addWidget(self._make_toolbar_separator())
+        self.btn_debug_min = self._make_icon_button("", "Minimize debug window", self.minimize_debug_tool_window, size=26, icon_kind="minimize")
+        debug_toolbar.addWidget(self.btn_debug_min)
+        self.btn_debug_max = self._make_icon_button("", "Maximize debug window", self.maximize_debug_tool_window, size=26, icon_kind="maximize")
+        debug_toolbar.addWidget(self.btn_debug_max)
+        self.btn_debug_close = self._make_icon_button("", "Hide debug window", self.hide_debug_tool_window, "IconToolButtonWarn", size=26, icon_kind="close", warn=True)
+        debug_toolbar.addWidget(self.btn_debug_close)
         debug_panel_layout.addLayout(debug_toolbar)
 
-        self.debug_tabs = QTabWidget()
-        debug_panel_layout.addWidget(self.debug_tabs)
+        self.debug_root_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._configure_debug_splitter(self.debug_root_splitter)
+        self.debug_tabs = self._create_debug_tab_pane()
+        self.debug_root_splitter.addWidget(self.debug_tabs)
+        debug_panel_layout.addWidget(self.debug_root_splitter, 1)
         self.middle_splitter.addWidget(self.debug_panel)
+        self.update_editor_container_minimum_height()
 
         # Console Tab
         self.txt_log = QPlainTextEdit()
         self.txt_log.setReadOnly(True)
         self.txt_log.setFont(create_code_font(10))
-        self.debug_tabs.addTab(self.txt_log, "Build & Flash Console")
+        self.add_debug_tab(self.txt_log, "Console")
 
         # Breakpoints Tab
         bp_widget = QWidget()
@@ -1550,7 +2541,7 @@ class DebuggerWindow(QMainWindow):
         self.tbl_breakpoints.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tbl_breakpoints.itemChanged.connect(self.on_breakpoint_item_changed)
         bp_layout.addWidget(self.tbl_breakpoints)
-        self.debug_tabs.addTab(bp_widget, "Breakpoints")
+        self.add_debug_tab(bp_widget, "Breakpoints")
 
         # Call Stack & Registers Tab
         stack_widget = QWidget()
@@ -1589,33 +2580,43 @@ class DebuggerWindow(QMainWindow):
         reg_layout.addWidget(self.tbl_regs)
         stack_layout.addWidget(reg_widget, stretch=1)
 
-        self.debug_tabs.addTab(stack_widget, "Call Stack & Registers")
+        self.add_debug_tab(stack_widget, "Threads & Registers")
 
         self.svd_panel = SvdRegisterPanel()
         self.svd_panel.sig_load_requested.connect(self.select_svd_file)
         self.svd_panel.sig_reload_requested.connect(self.reload_svd_file)
         self.svd_panel.sig_refresh_requested.connect(self.request_svd_registers)
-        self.debug_tabs.addTab(self.svd_panel, "Peripheral Registers")
+        self.right_tool_tabs = QTabWidget()
+        self.right_tool_tabs.setObjectName("ToolWindowTabs")
+        self.right_tool_tabs.setMinimumWidth(180)
+        self.right_tool_tabs.currentChanged.connect(lambda *_: self.update_activity_buttons())
+        self.right_tool_tabs.tabBar().hide()
 
         # -- Right Panel (Watch Tree) --
         self.tree_watch = WatchTreeWidget()
+        self.tree_watch.setObjectName("WatchToolWindow")
         self.tree_watch.setMinimumWidth(150)
         self.tree_watch.setAlternatingRowColors(True)
         self.tree_watch.sig_targets_changed.connect(self.sync_engine_targets)
         self.tree_watch.sig_memory_write_req.connect(self.on_memory_write)
         self.tree_watch.sig_add_to_scope.connect(self.add_to_scope_from_tree)
-        self.right_splitter.addWidget(self.tree_watch)
+        self.right_tool_tabs.addTab(self.tree_watch, "Watch")
+        self.right_tool_tabs.addTab(self.svd_panel, "Peripheral Registers")
+        self.right_splitter.addWidget(self.right_tool_tabs)
 
         # 设置分割窗口尺寸比例
         self.main_splitter.setStretchFactor(0, 0)
-        self.main_splitter.setStretchFactor(1, 1)
+        self.main_splitter.setStretchFactor(1, 0)
+        self.main_splitter.setStretchFactor(2, 1)
+        self.main_splitter.setStretchFactor(3, 0)
         self.right_splitter.setStretchFactor(0, 1)
         self.right_splitter.setStretchFactor(1, 0)
         self.middle_splitter.setStretchFactor(0, 1)
         self.middle_splitter.setStretchFactor(1, 0)
-        self.main_splitter.setSizes([250, 1150])
+        self.main_splitter.setSizes([44, 250, 1150, 44])
         self.right_splitter.setSizes([850, 300])
         self.middle_splitter.setSizes([500, 300])
+        self.update_activity_buttons()
 
         self.statusBar().showMessage("Ready")
 
@@ -1809,6 +2810,7 @@ class DebuggerWindow(QMainWindow):
         editor = CodeEditor()
         editor.set_code_font_size(self.editor_font_size)
         editor.setPlainText(content)
+        editor.document().setModified(False)
 
         file_name = os.path.basename(path)
         ext = os.path.splitext(path)[1].lower()
@@ -1817,7 +2819,9 @@ class DebuggerWindow(QMainWindow):
         elif file_name == "CMakeLists.txt" or ext == ".cmake":
             editor.highlighter = CMakeHighlighter(editor.document())
 
-        editor.textChanged.connect(lambda: self.on_editor_changed(editor))
+        editor.document().modificationChanged.connect(
+            lambda modified, e=editor: self.on_editor_modification_changed(e, modified)
+        )
         editor.sig_breakpoint_toggled.connect(self.on_editor_breakpoint_toggled)
         editor.sig_jump_requested.connect(self.on_editor_jump_requested)
         editor.sig_navigation_requested.connect(self.on_editor_navigation_requested)
@@ -1829,23 +2833,32 @@ class DebuggerWindow(QMainWindow):
         self.refresh_editor_breakpoint_markers(editor)
         self.refresh_editor_execution_marker(editor)
 
-    def on_editor_changed(self, editor):
+    def editor_tab_title(self, editor, modified=None):
+        path = self.tab_files.get(editor, "")
+        base = os.path.basename(path) if path else "Untitled"
+        if modified is None and hasattr(editor, "document"):
+            modified = editor.document().isModified()
+        return f"*{base}" if modified else base
+
+    def on_editor_modification_changed(self, editor, modified):
         index = self.tab_widget.indexOf(editor)
         if index != -1:
-            title = self.tab_widget.tabText(index)
-            if not title.startswith("*"):
-                self.tab_widget.setTabText(index, "*" + title)
+            self.tab_widget.setTabText(index, self.editor_tab_title(editor, bool(modified)))
+
+    def on_editor_changed(self, editor):
+        self.on_editor_modification_changed(editor, editor.document().isModified())
 
     def close_tab(self, index):
         editor = self.tab_widget.widget(index)
-        title = self.tab_widget.tabText(index)
-        if title.startswith("*"):
+        if editor and editor.document().isModified():
+            title = self.editor_tab_title(editor, modified=False)
             reply = QMessageBox.question(
-                self, 'Save Changes?', f'Save changes to {title[1:]} before closing?',
+                self, 'Save Changes?', f'Save changes to {title} before closing?',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel
             )
             if reply == QMessageBox.StandardButton.Yes:
-                self.save_editor(editor)
+                if not self.save_editor(editor):
+                    return
             elif reply == QMessageBox.StandardButton.Cancel:
                 return
 
@@ -1861,25 +2874,28 @@ class DebuggerWindow(QMainWindow):
 
     def save_editor(self, editor):
         path = self.tab_files.get(editor)
-        if not path: return
+        if not path:
+            return False
         try:
             content = editor.toPlainText()
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(content)
 
+            editor.document().setModified(False)
             index = self.tab_widget.indexOf(editor)
             if index != -1:
-                title = self.tab_widget.tabText(index)
-                if title.startswith("*"):
-                    self.tab_widget.setTabText(index, title[1:])
+                self.tab_widget.setTabText(index, self.editor_tab_title(editor, modified=False))
             self.append_log(f"<span style='color:#98c379'>[Saved] {os.path.basename(path)}</span><br>")
+            return True
         except Exception as e:
             QMessageBox.critical(self, "Save Failed", str(e))
+            return False
 
     def save_all_modified_tabs(self):
         for i in range(self.tab_widget.count()):
-            if self.tab_widget.tabText(i).startswith("*"):
-                self.save_editor(self.tab_widget.widget(i))
+            editor = self.tab_widget.widget(i)
+            if editor and editor.document().isModified():
+                self.save_editor(editor)
 
     def append_log(self, html_text):
         self.txt_log.appendHtml(html_text)
@@ -2238,8 +3254,7 @@ class DebuggerWindow(QMainWindow):
     def write_project_text(self, path, new_text):
         editor = self.find_open_editor_for_path(path)
         if editor:
-            index = self.tab_widget.indexOf(editor)
-            was_dirty = index >= 0 and self.tab_widget.tabText(index).startswith("*")
+            was_dirty = editor.document().isModified()
             cursor = editor.textCursor()
             cursor.beginEditBlock()
             cursor.select(QTextCursor.SelectionType.Document)
@@ -2303,6 +3318,7 @@ class DebuggerWindow(QMainWindow):
         if point_size == self.editor_font_size:
             return
         self.editor_font_size = point_size
+        self.update_editor_container_minimum_height()
         for editor in list(self.tab_files.keys()):
             if hasattr(editor, "set_code_font_size"):
                 editor.set_code_font_size(point_size)
@@ -2675,7 +3691,8 @@ class DebuggerWindow(QMainWindow):
         self.btn_build.setEnabled(False)
         self.btn_flash.setEnabled(False)
         self.txt_log.clear()
-        self.debug_tabs.setCurrentIndex(0) # 切换到 Console 日志页
+        self.show_debug_tool_window()
+        self.activate_debug_widget(self.txt_log)
 
         self.build_worker = BuildWorker(
             self.project_dir, self.cb_build_type.currentText(), self.le_cmake_opts.text(), False
@@ -2849,8 +3866,7 @@ class DebuggerWindow(QMainWindow):
             zombie_ref.finished.connect(lambda: self._cleanup_zombie(zombie_ref))
             self.engine = None
 
-            self.btn_monitor.setText("Start")
-            self.btn_monitor.setObjectName("btn_monitor")
+            self._set_monitor_button_running(False)
             self.set_debug_controls_enabled(False)
             self.apply_theme()
             self.tree_watch.update_status("Stopped")
@@ -2889,8 +3905,7 @@ class DebuggerWindow(QMainWindow):
             for bp in self.iter_breakpoints():
                 self.engine.set_breakpoint(bp)
 
-            self.btn_monitor.setText("Stop")
-            self.btn_monitor.setObjectName("btn_monitor_active")
+            self._set_monitor_button_running(True)
             self.set_debug_controls_enabled(True)
             self.apply_theme()
 
@@ -3499,7 +4514,8 @@ class DebuggerWindow(QMainWindow):
                 if hit_item:
                     hit_item.setText(str(hit_count))
                 self._bp_table_updating = False
-                self.debug_tabs.setCurrentIndex(1)
+                self.show_debug_tool_window()
+                self.activate_debug_widget(self.tbl_breakpoints.parentWidget())
                 break
 
         if self.elf_parser:
@@ -3615,7 +4631,8 @@ class DebuggerWindow(QMainWindow):
                     item.setData(Qt.ItemDataRole.UserRole, (frame['file'], frame['line']))
 
         # 自动切换到 Call Stack 选项卡
-        self.debug_tabs.setCurrentIndex(2)
+        self.show_debug_tool_window()
+        self.activate_debug_widget(self.tbl_stack.parentWidget().parentWidget())
 
     def walk_stack(self, regs, stack_bytes):
         frames = []
@@ -3720,6 +4737,7 @@ class DebuggerWindow(QMainWindow):
 
     def apply_theme(self):
         ThemeManager.apply_theme(self, self.is_dark_mode)
+        self.refresh_window_icons()
         self.tree_watch.viewport().update()
         for i in range(self.tab_widget.count()):
             editor = self.tab_widget.widget(i)
@@ -3729,6 +4747,7 @@ class DebuggerWindow(QMainWindow):
             self.scope_data_queue.put(('THEME', int(self.scope_session_id), self.is_dark_mode))
 
     def closeEvent(self, e):
+        self._closing = True
         app = QApplication.instance()
         if app:
             app.removeEventFilter(self)
@@ -3748,5 +4767,12 @@ class DebuggerWindow(QMainWindow):
         if self.scope_process and self.scope_process.is_alive():
             self.scope_process.terminate()
             self.scope_process.join(0.5)
+
+        for dialog in list(getattr(self, "debug_floating_dialogs", [])):
+            try:
+                dialog._restoring = True
+                dialog.close()
+            except Exception:
+                pass
 
         e.accept()

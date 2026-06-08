@@ -10,6 +10,54 @@ QFrame#ToolbarFrame {
     background-color: #21252b;
     border-bottom: 1px solid #3a3f4b;
 }
+QFrame#ActivityBar {
+    background-color: #1f2329;
+    border-right: 1px solid #3a3f4b;
+}
+QFrame#LeftActivityBar {
+    background-color: #1f2329;
+    border-right: 1px solid #3a3f4b;
+}
+QFrame#RightActivityBar {
+    background-color: #1f2329;
+    border-left: 1px solid #3a3f4b;
+}
+QPushButton#ActivityButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0;
+    color: #7f848e;
+    font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets', 'Segoe UI Symbol', 'Segoe UI', sans-serif;
+    font-size: 15pt;
+    font-weight: 700;
+}
+QPushButton#ActivityButton:hover {
+    background-color: #2c313a;
+    color: #d7dae0;
+}
+QPushButton#ActivityButton:checked {
+    background-color: #303642;
+    color: #61afef;
+    border-left: 3px solid #528bff;
+}
+QFrame#RightActivityBar QPushButton#ActivityButton:checked {
+    border-left: 1px solid transparent;
+    border-right: 3px solid #528bff;
+}
+QFrame#ToolbarSeparator {
+    color: #3a3f4b;
+    background-color: #3a3f4b;
+    border: none;
+    max-width: 1px;
+}
+QTabWidget#ToolWindowTabs::pane {
+    border: none;
+    background-color: #21252b;
+}
+QTreeWidget#WatchToolWindow {
+    border-left: 1px solid #3a3f4b;
+}
 
 QLabel {
     color: #abb2bf;
@@ -85,6 +133,20 @@ QFrame#DebugPanel {
     background-color: #21252b;
     border-top: 1px solid #3a3f4b;
 }
+QSplitter#DebugContentSplitter::handle {
+    background-color: #343a45;
+}
+QSplitter#DebugContentSplitter::handle:hover {
+    background-color: #528bff;
+}
+QTabWidget#DebugTabPane::pane {
+    border: 1px solid #303642;
+    background-color: #21252b;
+}
+QTabWidget#DebugTabPane QTabBar::tab {
+    padding: 5px 12px;
+    min-height: 20px;
+}
 QLabel#DebugToolTitle {
     color: #9da5b4;
     font-weight: 600;
@@ -98,8 +160,8 @@ QPushButton#IconToolButtonAccent {
     border-radius: 4px;
     padding: 0;
     color: #abb2bf;
-    font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
-    font-size: 13pt;
+    font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets', 'Segoe UI Symbol', 'Segoe UI', sans-serif;
+    font-size: 12pt;
     font-weight: 600;
 }
 QPushButton#IconToolButton:hover {
@@ -120,6 +182,63 @@ QPushButton#IconToolButtonAccent:hover {
 QPushButton#IconToolButton:disabled,
 QPushButton#IconToolButtonWarn:disabled,
 QPushButton#IconToolButtonAccent:disabled {
+    color: #4b5363;
+    background-color: transparent;
+    border-color: transparent;
+}
+QPushButton#TopIconButton,
+QPushButton#TopIconButtonBuild,
+QPushButton#TopIconButtonDownload,
+QPushButton#TopIconButtonRun,
+QPushButton#TopIconButtonStop {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0;
+    color: #abb2bf;
+}
+QPushButton#TopIconButton:hover,
+QPushButton#TopIconButtonBuild:hover,
+QPushButton#TopIconButtonRun:hover {
+    background-color: #2c313a;
+    border-color: #3e4451;
+}
+QPushButton#TopIconButtonDownload {
+    background-color: #2f5d43;
+    border-color: #3f7655;
+}
+QPushButton#TopIconButtonDownload:hover {
+    background-color: #3a704f;
+    border-color: #67b47a;
+}
+QPushButton#TopIconButtonRun {
+    background-color: #2f7d46;
+    border-color: #3f9857;
+}
+QPushButton#TopIconButtonRun:hover {
+    background-color: #3f9857;
+    border-color: #63c174;
+}
+QPushButton#TopIconButtonStop {
+    background-color: #c65353;
+    border-color: #d96767;
+}
+QPushButton#TopIconButtonStop:hover {
+    background-color: #d96767;
+    border-color: #ef8585;
+}
+QPushButton#TopIconButton:pressed,
+QPushButton#TopIconButtonBuild:pressed,
+QPushButton#TopIconButtonDownload:pressed,
+QPushButton#TopIconButtonRun:pressed,
+QPushButton#TopIconButtonStop:pressed {
+    background-color: #3a404c;
+}
+QPushButton#TopIconButton:disabled,
+QPushButton#TopIconButtonBuild:disabled,
+QPushButton#TopIconButtonDownload:disabled,
+QPushButton#TopIconButtonRun:disabled,
+QPushButton#TopIconButtonStop:disabled {
     color: #4b5363;
     background-color: transparent;
     border-color: transparent;
@@ -453,6 +572,54 @@ QFrame#ToolbarFrame {
     background-color: #eef1f6;
     border-bottom: 1px solid #d8dde8;
 }
+QFrame#ActivityBar {
+    background-color: #eef1f6;
+    border-right: 1px solid #d8dde8;
+}
+QFrame#LeftActivityBar {
+    background-color: #eef1f6;
+    border-right: 1px solid #d8dde8;
+}
+QFrame#RightActivityBar {
+    background-color: #eef1f6;
+    border-left: 1px solid #d8dde8;
+}
+QPushButton#ActivityButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0;
+    color: #6b7280;
+    font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets', 'Segoe UI Symbol', 'Segoe UI', sans-serif;
+    font-size: 15pt;
+    font-weight: 700;
+}
+QPushButton#ActivityButton:hover {
+    background-color: #e3ecff;
+    color: #111827;
+}
+QPushButton#ActivityButton:checked {
+    background-color: #dbe8ff;
+    color: #2563eb;
+    border-left: 3px solid #477be8;
+}
+QFrame#RightActivityBar QPushButton#ActivityButton:checked {
+    border-left: 1px solid transparent;
+    border-right: 3px solid #477be8;
+}
+QFrame#ToolbarSeparator {
+    color: #d8dde8;
+    background-color: #d8dde8;
+    border: none;
+    max-width: 1px;
+}
+QTabWidget#ToolWindowTabs::pane {
+    border: none;
+    background-color: #ffffff;
+}
+QTreeWidget#WatchToolWindow {
+    border-left: 1px solid #d8dde8;
+}
 QPushButton {
     background-color: #ffffff;
     border: 1px solid #cbd2df;
@@ -684,6 +851,20 @@ QFrame#DebugPanel {
     background-color: #ffffff;
     border-top: 1px solid #d8dde8;
 }
+QSplitter#DebugContentSplitter::handle {
+    background-color: #d8dde8;
+}
+QSplitter#DebugContentSplitter::handle:hover {
+    background-color: #477be8;
+}
+QTabWidget#DebugTabPane::pane {
+    border: 1px solid #d8dde8;
+    background-color: #ffffff;
+}
+QTabWidget#DebugTabPane QTabBar::tab {
+    padding: 5px 12px;
+    min-height: 20px;
+}
 QLabel#DebugToolTitle {
     color: #4b5565;
     font-weight: 600;
@@ -697,8 +878,8 @@ QPushButton#IconToolButtonAccent {
     border-radius: 4px;
     padding: 0;
     color: #4b5565;
-    font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
-    font-size: 13pt;
+    font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets', 'Segoe UI Symbol', 'Segoe UI', sans-serif;
+    font-size: 12pt;
     font-weight: 600;
 }
 QPushButton#IconToolButton:hover {
@@ -719,6 +900,63 @@ QPushButton#IconToolButtonAccent:hover {
 QPushButton#IconToolButton:disabled,
 QPushButton#IconToolButtonWarn:disabled,
 QPushButton#IconToolButtonAccent:disabled {
+    color: #c2c8d1;
+    background-color: transparent;
+    border-color: transparent;
+}
+QPushButton#TopIconButton,
+QPushButton#TopIconButtonBuild,
+QPushButton#TopIconButtonDownload,
+QPushButton#TopIconButtonRun,
+QPushButton#TopIconButtonStop {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0;
+    color: #4b5565;
+}
+QPushButton#TopIconButton:hover,
+QPushButton#TopIconButtonBuild:hover,
+QPushButton#TopIconButtonRun:hover {
+    background-color: #eef4ff;
+    border-color: #bfdbfe;
+}
+QPushButton#TopIconButtonDownload {
+    background-color: #16a34a;
+    border-color: #15803d;
+}
+QPushButton#TopIconButtonDownload:hover {
+    background-color: #15803d;
+    border-color: #166534;
+}
+QPushButton#TopIconButtonRun {
+    background-color: #16a34a;
+    border-color: #15803d;
+}
+QPushButton#TopIconButtonRun:hover {
+    background-color: #15803d;
+    border-color: #166534;
+}
+QPushButton#TopIconButtonStop {
+    background-color: #dc2626;
+    border-color: #b91c1c;
+}
+QPushButton#TopIconButtonStop:hover {
+    background-color: #b91c1c;
+    border-color: #991b1b;
+}
+QPushButton#TopIconButton:pressed,
+QPushButton#TopIconButtonBuild:pressed,
+QPushButton#TopIconButtonDownload:pressed,
+QPushButton#TopIconButtonRun:pressed,
+QPushButton#TopIconButtonStop:pressed {
+    background-color: #dbe8ff;
+}
+QPushButton#TopIconButton:disabled,
+QPushButton#TopIconButtonBuild:disabled,
+QPushButton#TopIconButtonDownload:disabled,
+QPushButton#TopIconButtonRun:disabled,
+QPushButton#TopIconButtonStop:disabled {
     color: #c2c8d1;
     background-color: transparent;
     border-color: transparent;

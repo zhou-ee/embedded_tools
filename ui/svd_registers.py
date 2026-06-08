@@ -48,25 +48,17 @@ class SvdRegisterPanel(QWidget):
         top = QHBoxLayout()
         top.setSpacing(5)
 
-        self.btn_load = QPushButton("Load SVD")
+        self.btn_load = self._make_toolbar_button("load_svd", "Load SVD")
         self.btn_load.clicked.connect(self.sig_load_requested.emit)
         top.addWidget(self.btn_load)
 
-        self.btn_reload = QPushButton("Reload")
+        self.btn_reload = self._make_toolbar_button("reload", "Reload SVD")
         self.btn_reload.clicked.connect(self.sig_reload_requested.emit)
         top.addWidget(self.btn_reload)
 
-        self.btn_refresh = QPushButton("Refresh")
+        self.btn_refresh = self._make_toolbar_button("refresh", "Refresh visible registers")
         self.btn_refresh.clicked.connect(self.sig_refresh_requested.emit)
         top.addWidget(self.btn_refresh)
-
-        self.btn_expand = QPushButton("Expand")
-        self.btn_expand.clicked.connect(self.expand_all)
-        top.addWidget(self.btn_expand)
-
-        self.btn_collapse = QPushButton("Collapse")
-        self.btn_collapse.clicked.connect(self.collapse_all)
-        top.addWidget(self.btn_collapse)
 
         self.le_filter = QLineEdit()
         self.le_filter.setPlaceholderText("Filter peripherals / registers")
@@ -157,6 +149,16 @@ class SvdRegisterPanel(QWidget):
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([520, 520])
+
+    def _make_toolbar_button(self, icon_kind, tooltip):
+        btn = QPushButton("")
+        btn.setObjectName("IconToolButton")
+        btn.setToolTip(tooltip)
+        btn.setFixedSize(30, 30)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.setProperty("iconKind", icon_kind)
+        btn.setProperty("iconLogicalSize", 18)
+        return btn
 
     def set_empty_state(self, message="Load an SVD file to populate the register tree."):
         self._device = None
