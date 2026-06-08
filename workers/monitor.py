@@ -7,7 +7,8 @@ from workers.proc_worker import (
     CMD_UPDATE_SCOPE_TARGETS, CMD_SET_SCOPE_FREQ,
     CMD_SET_BREAKPOINT, CMD_UPDATE_BREAKPOINT, CMD_REMOVE_BREAKPOINT,
     CMD_READ_REGS_AND_STACK, CMD_CONTINUE, CMD_HALT, CMD_STEP_INTO,
-    CMD_STEP_OVER, CMD_STEP_OUT, CMD_UPDATE_ELF_PATH
+    CMD_STEP_OVER, CMD_STEP_OUT, CMD_UPDATE_ELF_PATH, CMD_UPDATE_SVD_PLAN,
+    CMD_READ_SVD_REGISTERS
 )
 
 
@@ -17,6 +18,7 @@ class MonitorEngine(QThread):
     sig_error = pyqtSignal(str)
     sig_engine_stopped = pyqtSignal()
     sig_breakpoint_hit = pyqtSignal(dict)
+    sig_svd_registers = pyqtSignal(object)
     
     # 新增信号：将寄存器和栈信息发回 UI
     sig_regs_and_stack = pyqtSignal(object, bytes)
@@ -56,6 +58,8 @@ class MonitorEngine(QThread):
                         self.sig_regs_and_stack.emit(*payload)
                     elif msg_type == 'BREAKPOINT_HIT':
                         self.sig_breakpoint_hit.emit(payload)
+                    elif msg_type == 'SVD_REGISTERS':
+                        self.sig_svd_registers.emit(payload)
 
                 except Empty:
                     pass
@@ -130,3 +134,9 @@ class MonitorEngine(QThread):
 
     def update_elf_path(self, elf_path):
         self.cmd_queue.put((CMD_UPDATE_ELF_PATH, elf_path))
+
+    def update_svd_plan(self, plan):
+        self.cmd_queue.put((CMD_UPDATE_SVD_PLAN, plan))
+
+    def read_svd_registers(self):
+        self.cmd_queue.put((CMD_READ_SVD_REGISTERS, None))

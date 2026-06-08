@@ -49,22 +49,48 @@ class ScopeDataReceiver(QThread):
     sig_batch = pyqtSignal(list)
     sig_symbols = pyqtSignal(dict)
     sig_theme = pyqtSignal(bool)
+    sig_reset = pyqtSignal()
 
-    def __init__(self, data_q):
+    def __init__(self, data_q, session_id=0):
         super().__init__()
         self.data_q = data_q
         self._running = True
+        try:
+            self.session_id = int(session_id)
+        except (TypeError, ValueError):
+            self.session_id = 0
+
+    def _unpack_message(self, message):
+        if not isinstance(message, tuple) or not message:
+            return None, None, None
+        if len(message) == 2:
+            return message[0], None, message[1]
+        if len(message) >= 3:
+            return message[0], message[1], message[2]
+        return None, None, None
 
     def run(self):
         while self._running:
             try:
-                msg_type, payload = self.data_q.get(timeout=0.1)
+                msg_type, session_id, payload = self._unpack_message(
+                    self.data_q.get(timeout=0.1)
+                )
+                if msg_type is None:
+                    continue
+                if session_id is not None:
+                    try:
+                        if int(session_id) != self.session_id:
+                            continue
+                    except (TypeError, ValueError):
+                        continue
                 if msg_type == 'DATA':
                     self.sig_batch.emit(payload)
                 elif msg_type == 'SYMBOLS':
                     self.sig_symbols.emit(payload)
                 elif msg_type == 'THEME':
                     self.sig_theme.emit(payload)
+                elif msg_type == 'RESET':
+                    self.sig_reset.emit()
             except Exception:
                 pass
 
@@ -926,9 +952,13 @@ class ModernScopeWidget(QWidget):
 
 
 class ScopeWindow(QMainWindow):
-    def __init__(self, data_q, cmd_q, init_dark):
+    def __init__(self, data_q, cmd_q, init_dark, session_id=0):
         super().__init__()
         self.cmd_q = cmd_q
+        try:
+            self.session_id = int(session_id)
+        except (TypeError, ValueError):
+            self.session_id = 0
         self.setWindowTitle("Embedded Tool - Oscilloscope")
         self.resize(1000, 650)
         self.default_palette = QApplication.palette()
@@ -1069,10 +1099,11 @@ class ScopeWindow(QMainWindow):
         self.scope_splitter.setStretchFactor(1, 1)
         self.scope_splitter.setSizes([820, 300])
 
-        self.receiver = ScopeDataReceiver(data_q)
+        self.receiver = ScopeDataReceiver(data_q, self.session_id)
         self.receiver.sig_batch.connect(self.on_data_batch)
         self.receiver.sig_symbols.connect(self.on_symbols_updated)
         self.receiver.sig_theme.connect(self.update_theme)
+        self.receiver.sig_reset.connect(self.clear_data)
         self.receiver.start()
 
         self.value_timer = QTimer(self)
@@ -1187,10 +1218,10 @@ class ScopeWindow(QMainWindow):
         return self._format_display_value(self._cursor_values.get(addr))
 
     def request_remove_symbol(self, addr):
-        self.cmd_q.put(('REMOVE_SYMBOL', int(addr)))
+        self.cmd_q.put(('REMOVE_SYMBOL', self.session_id, int(addr)))
 
     def request_clear_symbols(self):
-        self.cmd_q.put(('CLEAR_SYMBOLS', None))
+        self.cmd_q.put(('CLEAR_SYMBOLS', self.session_id, None))
 
     def show_help(self):
         msg = (
@@ -1237,7 +1268,7 @@ class ScopeWindow(QMainWindow):
             return
 
         self.current_freq = freq
-        self.cmd_q.put(('SET_FREQ', freq))
+        self.cmd_q.put(('SET_FREQ', self.session_id, freq))
 
     def clear_data(self):
         self.scope.timestamps.clear()
@@ -1315,11 +1346,11 @@ class ScopeWindow(QMainWindow):
     def closeEvent(self, event):
         self.receiver.stop()
         self.receiver.wait()
-        self.cmd_q.put(('CLOSED', None))
+        self.cmd_q.put(('CLOSED', self.session_id, None))
         super().closeEvent(event)
 
 
-def run_scope_app(data_q, cmd_q, is_dark):
+def run_scope_app(data_q, cmd_q, is_dark, session_id=0):
     # 注入基础路径防崩
     import sys
     import os
@@ -1334,6 +1365,6 @@ def run_scope_app(data_q, cmd_q, is_dark):
 
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    window = ScopeWindow(data_q, cmd_q, is_dark)
+    window = ScopeWindow(data_q, cmd_q, is_dark, session_id)
     window.show()
     sys.exit(app.exec())

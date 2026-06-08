@@ -11,19 +11,21 @@ from PyQt6.QtWidgets import (
     QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
     QAbstractItemView, QInputDialog, QDialog, QDialogButtonBox, QApplication,
     QComboBox, QLabel, QFrame, QTabWidget, QSpacerItem, QSizePolicy,
-    QPlainTextEdit, QTreeView, QMenu, QTextEdit
+    QPlainTextEdit, QTreeView, QMenu, QTextEdit, QCheckBox
 )
-from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression, QRect, QSize, QPointF, pyqtSignal
+from PyQt6.QtCore import Qt, QSettings, QTimer, QRegularExpression, QRect, QSize, QPointF, pyqtSignal, QEvent
 from PyQt6.QtGui import QKeySequence, QShortcut, QSyntaxHighlighter, \
     QTextCharFormat, QColor, QFont, QFileSystemModel, QPainter, QTextFormat, QPolygonF, \
     QFontDatabase, QTextCursor
 
 from core.elf import ElfParser
+from core.svd import SvdParser
 from core.types import DebugBreakpoint, SymbolInfo
 from workers.monitor import MonitorEngine
 from workers.flasher import FlashWorker
 from workers.builder import BuildWorker, TOOLS_DIR
 from ui.watch_tree import WatchTreeWidget
+from ui.svd_registers import SvdRegisterPanel
 from ui.theme_manager import ThemeManager
 from ui.components import AutoTableWidget
 
@@ -35,6 +37,7 @@ def create_code_font(point_size=10):
     font = QFont(family, point_size)
     font.setStyleHint(QFont.StyleHint.Monospace)
     font.setFixedPitch(True)
+    font.setPointSize(int(point_size))
     return font
 
 
@@ -451,6 +454,8 @@ class LineNumberArea(QWidget):
 class CodeEditor(QPlainTextEdit):
     sig_breakpoint_toggled = pyqtSignal(object, int)
     sig_jump_requested = pyqtSignal(object, str)
+    sig_navigation_requested = pyqtSignal(str)
+    sig_zoom_requested = pyqtSignal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -458,12 +463,13 @@ class CodeEditor(QPlainTextEdit):
         self.line_number_area = LineNumberArea(self)
         self.breakpoint_markers = {}
         self.execution_line = 0
+        self.search_ranges = []
+        self.current_search_range = None
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.setMouseTracking(True)
         self.line_number_area.setMouseTracking(True)
 
-        self.setFont(create_code_font(10))
-        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
+        self.set_code_font_size(10)
         self.setCursorWidth(2)
         self.setFrameShape(QFrame.Shape.NoFrame)
 
@@ -476,6 +482,17 @@ class CodeEditor(QPlainTextEdit):
     def refresh_theme(self):
         self.highlight_current_line()
         self.line_number_area.update()
+
+    def set_code_font_size(self, point_size):
+        font = create_code_font(int(point_size))
+        self.setFont(font)
+        self.document().setDefaultFont(font)
+        self.setStyleSheet(
+            f"font-family: '{font.family()}'; font-size: {int(point_size)}pt;"
+        )
+        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
+        self.update_line_number_area_width(0)
+        self.highlight_current_line()
 
     def set_breakpoint_markers(self, markers):
         self.breakpoint_markers = {
@@ -492,6 +509,18 @@ class CodeEditor(QPlainTextEdit):
 
     def clear_execution_line(self):
         self.set_execution_line(0)
+
+    def set_search_ranges(self, ranges, current_range=None):
+        self.search_ranges = [
+            (int(start), int(length))
+            for start, length in (ranges or [])
+            if int(length) > 0
+        ]
+        self.current_search_range = current_range
+        self.highlight_current_line()
+
+    def clear_search_ranges(self):
+        self.set_search_ranges([])
 
     def is_dark_mode(self):
         app = QApplication.instance()
@@ -514,6 +543,9 @@ class CodeEditor(QPlainTextEdit):
                 "breakpoint_disabled": QColor("#5c6370"),
                 "gutter_hover": QColor("#313743"),
                 "execution_arrow": QColor("#e5c07b"),
+                "search_match": QColor("#3b4048"),
+                "search_current": QColor("#528bff"),
+                "search_current_text": QColor("#ffffff"),
             }
         return {
             "current_line": QColor("#eef4ff"),
@@ -527,6 +559,9 @@ class CodeEditor(QPlainTextEdit):
             "breakpoint_disabled": QColor("#9ca3af"),
             "gutter_hover": QColor("#dde8ff"),
             "execution_arrow": QColor("#d19a66"),
+            "search_match": QColor("#fff0b3"),
+            "search_current": QColor("#477be8"),
+            "search_current_text": QColor("#ffffff"),
         }
 
     def breakpoint_gutter_width(self):
@@ -554,6 +589,14 @@ class CodeEditor(QPlainTextEdit):
             QRect(cr.left(), cr.top(), self.line_number_area_width(), cr.height()))
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.XButton1:
+            self.sig_navigation_requested.emit("back")
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.XButton2:
+            self.sig_navigation_requested.emit("forward")
+            event.accept()
+            return
         if self._is_jump_mouse_event(event):
             word = self.word_at_position(event.position().toPoint())
             if word:
@@ -570,6 +613,16 @@ class CodeEditor(QPlainTextEdit):
                 event.accept()
                 return
         super().keyPressEvent(event)
+
+    def wheelEvent(self, event):
+        modifiers = event.modifiers() | QApplication.keyboardModifiers()
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y() or event.pixelDelta().y()
+            if delta:
+                self.sig_zoom_requested.emit(1 if delta > 0 else -1)
+                event.accept()
+                return
+        super().wheelEvent(event)
 
     def _is_jump_mouse_event(self, event):
         if event.button() == Qt.MouseButton.MiddleButton:
@@ -642,6 +695,20 @@ class CodeEditor(QPlainTextEdit):
                 execution_selection.cursor.setPosition(block.position())
                 execution_selection.cursor.clearSelection()
                 selections.append(execution_selection)
+
+        for search_range in self.search_ranges[:2000]:
+            start, length = search_range
+            selection = QTextEdit.ExtraSelection()
+            if self.current_search_range == search_range:
+                selection.format.setBackground(colors["search_current"])
+                selection.format.setForeground(colors["search_current_text"])
+            else:
+                selection.format.setBackground(colors["search_match"])
+            cursor = self.textCursor()
+            cursor.setPosition(start)
+            cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+            selection.cursor = cursor
+            selections.append(selection)
 
         self.setExtraSelections(selections)
 
@@ -730,6 +797,186 @@ def check_bandwidth_feasibility(addr_size_list, freq):
     return (virtual_bytes_per_read * freq) <= 750000
 
 
+class GlobalSearchDialog(QDialog):
+    def __init__(self, owner, replace_mode=False, query=""):
+        super().__init__(owner)
+        self.owner = owner
+        self.replace_mode = bool(replace_mode)
+        self.results = []
+
+        self.setWindowTitle("Replace in Files" if self.replace_mode else "Find in Files")
+        self.resize(960, 640)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+
+        scope_text = owner.project_dir or "No project opened"
+        self.lbl_scope = QLabel(f"Scope: {scope_text}")
+        self.lbl_scope.setObjectName("SearchScopeLabel")
+        layout.addWidget(self.lbl_scope)
+
+        query_row = QHBoxLayout()
+        query_row.setSpacing(6)
+        query_row.addWidget(QLabel("Find:"))
+        self.le_query = QLineEdit()
+        self.le_query.setPlaceholderText("Text to find")
+        self.le_query.setText(query or "")
+        query_row.addWidget(self.le_query, 1)
+        self.chk_case = QCheckBox("Match case")
+        query_row.addWidget(self.chk_case)
+        self.btn_search = QPushButton("Search")
+        self.btn_search.setToolTip("Find in Files (Ctrl+Shift+F)")
+        self.btn_search.clicked.connect(self.run_search)
+        query_row.addWidget(self.btn_search)
+        layout.addLayout(query_row)
+
+        self.replace_row = QWidget()
+        replace_layout = QHBoxLayout(self.replace_row)
+        replace_layout.setContentsMargins(0, 0, 0, 0)
+        replace_layout.setSpacing(6)
+        replace_layout.addWidget(QLabel("Replace:"))
+        self.le_replace = QLineEdit()
+        self.le_replace.setPlaceholderText("Replacement text")
+        replace_layout.addWidget(self.le_replace, 1)
+        self.btn_replace_all = QPushButton("Replace All")
+        self.btn_replace_all.setObjectName("SearchReplaceButton")
+        self.btn_replace_all.clicked.connect(self.replace_all)
+        replace_layout.addWidget(self.btn_replace_all)
+        layout.addWidget(self.replace_row)
+        self.replace_row.setVisible(self.replace_mode)
+
+        self.lbl_status = QLabel("Ready")
+        self.lbl_status.setObjectName("SearchStatusLabel")
+        layout.addWidget(self.lbl_status)
+
+        self.tbl_results = AutoTableWidget(0, 3, [0.26, 0.10, 0.64])
+        self.tbl_results.setObjectName("SearchResultsTable")
+        self.tbl_results.setHorizontalHeaderLabels(["File", "Line", "Preview"])
+        self.tbl_results.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl_results.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.tbl_results.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl_results.doubleClicked.connect(self.open_selected_result)
+        self.tbl_results.setAlternatingRowColors(True)
+        layout.addWidget(self.tbl_results, 1)
+
+        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        button_box.rejected.connect(self.reject)
+        layout.addWidget(button_box)
+
+        self.le_query.returnPressed.connect(self.run_search)
+        shortcut_close = QShortcut(QKeySequence("Esc"), self)
+        shortcut_close.activated.connect(self.reject)
+        shortcut_open = QShortcut(QKeySequence("Return"), self.tbl_results)
+        shortcut_open.setContext(Qt.ShortcutContext.WidgetShortcut)
+        shortcut_open.activated.connect(self.open_selected_result)
+
+        self.le_query.setFocus()
+        self.le_query.selectAll()
+        if query:
+            QTimer.singleShot(0, self.run_search)
+
+    def run_search(self):
+        query = self.le_query.text()
+        if not query:
+            self.results = []
+            self.tbl_results.setRowCount(0)
+            self.lbl_status.setText("Enter text to search.")
+            return
+        if not self.owner.project_dir:
+            QMessageBox.warning(self, "Find in Files", "Open a project before searching in files.")
+            return
+
+        self.btn_search.setEnabled(False)
+        self.lbl_status.setText("Searching...")
+        QApplication.processEvents()
+        try:
+            self.results = self.owner.search_project_text(
+                query,
+                case_sensitive=self.chk_case.isChecked()
+            )
+        finally:
+            self.btn_search.setEnabled(True)
+        self.populate_results()
+
+    def populate_results(self):
+        self.tbl_results.setRowCount(len(self.results))
+        for row, result in enumerate(self.results):
+            file_item = QTableWidgetItem(result.get("rel_path", result.get("path", "")))
+            file_item.setData(Qt.ItemDataRole.UserRole, result)
+            line_item = QTableWidgetItem(str(result.get("line", "")))
+            preview_item = QTableWidgetItem(result.get("preview", ""))
+            for item in (file_item, line_item, preview_item):
+                item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            self.tbl_results.setItem(row, 0, file_item)
+            self.tbl_results.setItem(row, 1, line_item)
+            self.tbl_results.setItem(row, 2, preview_item)
+        if self.results:
+            self.tbl_results.selectRow(0)
+
+        files = {item.get("path") for item in self.results}
+        truncated = " (limited)" if len(self.results) >= self.owner.search_result_limit else ""
+        self.lbl_status.setText(
+            f"{len(self.results)} matches in {len(files)} files{truncated}."
+        )
+
+    def selected_result(self):
+        row = self.tbl_results.currentRow()
+        if row < 0:
+            return None
+        item = self.tbl_results.item(row, 0)
+        if not item:
+            return None
+        return item.data(Qt.ItemDataRole.UserRole)
+
+    def open_selected_result(self):
+        result = self.selected_result()
+        if not result:
+            return
+        self.owner.open_search_result(result)
+
+    def replace_all(self):
+        query = self.le_query.text()
+        if not query:
+            self.lbl_status.setText("Enter text to replace.")
+            return
+        if not self.owner.project_dir:
+            QMessageBox.warning(self, "Replace in Files", "Open a project before replacing in files.")
+            return
+
+        matches = self.owner.search_project_text(
+            query,
+            case_sensitive=self.chk_case.isChecked()
+        )
+        if not matches:
+            self.results = []
+            self.populate_results()
+            return
+
+        files = {item.get("path") for item in matches}
+        reply = QMessageBox.question(
+            self,
+            "Replace in Files",
+            f"Replace {len(matches)} matches in {len(files)} files?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        stats = self.owner.replace_project_text(
+            query,
+            self.le_replace.text(),
+            case_sensitive=self.chk_case.isChecked()
+        )
+        dirty_note = ""
+        if stats.get("dirty_open_files"):
+            dirty_note = f" {stats['dirty_open_files']} open modified file(s) remain unsaved."
+        self.lbl_status.setText(
+            f"Replaced {stats.get('matches', 0)} matches in {stats.get('files', 0)} files.{dirty_note}"
+        )
+        self.run_search()
+
+
 class DebuggerWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -740,9 +987,18 @@ class DebuggerWindow(QMainWindow):
         self.all_symbols = []
         self.symbol_lookup = {}
         self.current_firmware_path = None
+        self.svd_file_path = ""
+        self.svd_parser = None
         self.current_execution_file = ""
         self.current_execution_line = 0
         self.execution_follow_threshold = 40
+        self.editor_font_size = 10
+        self._find_matches = []
+        self._find_current_index = -1
+        self.search_result_limit = 5000
+        self._nav_back_stack = []
+        self._nav_forward_stack = []
+        self._nav_restoring = False
         self.project_dir = ""
         self.tab_files = {}  # 跟踪编辑器打开的文件：editor_widget -> file_path
         self.openocd_path = self.auto_detect_openocd()
@@ -761,6 +1017,7 @@ class DebuggerWindow(QMainWindow):
         self.scope_process = None
         self.scope_symbols = []
         self.current_scope_freq = 50
+        self.scope_session_id = 0
 
         # 用户配置参数保存路径
         self.global_cfg_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "user_configs")
@@ -780,8 +1037,12 @@ class DebuggerWindow(QMainWindow):
         self.on_backend_changed(self.cb_backend.currentText())
         self.apply_theme()
         self.set_debug_controls_enabled(False)
+        app = QApplication.instance()
+        if app:
+            app.installEventFilter(self)
         
         # 快捷键支持
+        shortcut_save = QShortcut(QKeySequence("Ctrl+S"), self)
         shortcut_save = QShortcut(QKeySequence("Ctrl+S"), self)
         shortcut_save.activated.connect(self.save_current_file)
         shortcut_build = QShortcut(QKeySequence("Ctrl+B"), self)
@@ -794,6 +1055,72 @@ class DebuggerWindow(QMainWindow):
         shortcut_step_into.activated.connect(self.step_into)
         shortcut_step_out = QShortcut(QKeySequence("Shift+F11"), self)
         shortcut_step_out.activated.connect(self.step_out)
+        for sequence in ("Alt+Left", "Ctrl+Alt+Left"):
+            shortcut_nav_back = QShortcut(QKeySequence(sequence), self)
+            shortcut_nav_back.activated.connect(self.navigate_back)
+        for sequence in ("Alt+Right", "Ctrl+Alt+Right"):
+            shortcut_nav_forward = QShortcut(QKeySequence(sequence), self)
+            shortcut_nav_forward.activated.connect(self.navigate_forward)
+        for sequence in ("Ctrl+=", "Ctrl++"):
+            shortcut_zoom_in = QShortcut(QKeySequence(sequence), self)
+            shortcut_zoom_in.activated.connect(lambda delta=1: self.zoom_editors(delta))
+        shortcut_zoom_out = QShortcut(QKeySequence("Ctrl+-"), self)
+        shortcut_zoom_out.activated.connect(lambda delta=-1: self.zoom_editors(delta))
+        shortcut_zoom_reset = QShortcut(QKeySequence("Ctrl+0"), self)
+        shortcut_zoom_reset.activated.connect(self.reset_editor_zoom)
+        shortcut_find = QShortcut(QKeySequence("Ctrl+F"), self)
+        shortcut_find.activated.connect(lambda: self.show_find_bar(replace_mode=False))
+        shortcut_replace = QShortcut(QKeySequence("Ctrl+R"), self)
+        shortcut_replace.activated.connect(lambda: self.show_find_bar(replace_mode=True))
+        shortcut_find_files = QShortcut(QKeySequence("Ctrl+Shift+F"), self)
+        shortcut_find_files.activated.connect(lambda: self.open_global_search(replace_mode=False))
+        shortcut_replace_files = QShortcut(QKeySequence("Ctrl+Shift+R"), self)
+        shortcut_replace_files.activated.connect(lambda: self.open_global_search(replace_mode=True))
+
+    def _widget_from_event_object(self, obj):
+        if isinstance(obj, QWidget):
+            return obj
+        if hasattr(obj, "parentWidget"):
+            return obj.parentWidget()
+        return None
+
+    def _editor_from_event_object(self, obj):
+        widget = self._widget_from_event_object(obj)
+        while widget:
+            if isinstance(widget, CodeEditor):
+                return widget
+            widget = widget.parentWidget()
+        return None
+
+    def _event_belongs_to_window(self, obj):
+        widget = self._widget_from_event_object(obj)
+        while widget:
+            if widget is self:
+                return True
+            widget = widget.parentWidget()
+        return False
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.MouseButtonPress and self._event_belongs_to_window(obj):
+            if event.button() == Qt.MouseButton.XButton1:
+                self.navigate_back()
+                event.accept()
+                return True
+            if event.button() == Qt.MouseButton.XButton2:
+                self.navigate_forward()
+                event.accept()
+                return True
+
+        if event.type() == QEvent.Type.Wheel:
+            editor = self._editor_from_event_object(obj)
+            if editor and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                delta = event.angleDelta().y()
+                if delta:
+                    self.zoom_editors(1 if delta > 0 else -1)
+                    event.accept()
+                    return True
+
+        return super().eventFilter(obj, event)
 
     def _target_button_text(self):
         return f"Target: {self.target_type}" if self.target_type else "Target: Auto"
@@ -858,6 +1185,41 @@ class DebuggerWindow(QMainWindow):
         self.scope_data_queue = multiprocessing.Queue()
         self.scope_cmd_queue = multiprocessing.Queue()
 
+    def _next_scope_session_id(self):
+        self.scope_session_id += 1
+        return self.scope_session_id
+
+    def _scope_message_parts(self, message):
+        if not isinstance(message, tuple) or not message:
+            return None, None, None
+        cmd = message[0]
+        if len(message) == 2:
+            return cmd, None, message[1]
+        if len(message) >= 3:
+            return cmd, message[1], message[2]
+        return cmd, None, None
+
+    def _scope_session_matches(self, session_id):
+        if session_id is None:
+            return True
+        try:
+            return int(session_id) == int(self.scope_session_id)
+        except (TypeError, ValueError):
+            return False
+
+    def _sync_scope_window(self, session_id=None):
+        if session_id is None:
+            session_id = self.scope_session_id
+        if session_id != self.scope_session_id:
+            return
+        if not self.scope_process or not self.scope_process.is_alive():
+            return
+        self._push_scope_symbols(session_id)
+        self.scope_data_queue.put(('THEME', int(session_id), self.is_dark_mode))
+
+    def _invalidate_scope_session(self):
+        self.scope_session_id = self._next_scope_session_id()
+
     def _make_icon_button(self, text, tooltip, slot, object_name="IconToolButton", size=30):
         btn = QPushButton(text)
         btn.setObjectName(object_name)
@@ -872,6 +1234,79 @@ class DebuggerWindow(QMainWindow):
         splitter.setChildrenCollapsible(False)
 
     # ----------------- UI 布局构建 -----------------
+    def create_find_bar(self):
+        self.find_bar = QFrame()
+        self.find_bar.setObjectName("FindBar")
+        self.find_bar.setVisible(False)
+
+        layout = QHBoxLayout(self.find_bar)
+        layout.setContentsMargins(8, 5, 8, 5)
+        layout.setSpacing(6)
+
+        layout.addWidget(QLabel("Find"))
+        self.le_find = QLineEdit()
+        self.le_find.setObjectName("FindInput")
+        self.le_find.setPlaceholderText("Search in current file")
+        self.le_find.textChanged.connect(lambda *_: self.update_find_results())
+        layout.addWidget(self.le_find, 1)
+
+        self.lbl_find_status = QLabel("0/0")
+        self.lbl_find_status.setObjectName("FindStatusLabel")
+        layout.addWidget(self.lbl_find_status)
+
+        self.btn_find_prev = QPushButton("Prev")
+        self.btn_find_prev.setToolTip("Previous match (Shift+Enter)")
+        self.btn_find_prev.clicked.connect(self.find_previous_match)
+        layout.addWidget(self.btn_find_prev)
+
+        self.btn_find_next = QPushButton("Next")
+        self.btn_find_next.setToolTip("Next match (Enter)")
+        self.btn_find_next.clicked.connect(self.find_next_match)
+        layout.addWidget(self.btn_find_next)
+
+        self.chk_find_case = QCheckBox("Aa")
+        self.chk_find_case.setToolTip("Match case")
+        self.chk_find_case.stateChanged.connect(lambda *_: self.update_find_results())
+        layout.addWidget(self.chk_find_case)
+
+        self.lbl_replace = QLabel("Replace")
+        self.le_replace = QLineEdit()
+        self.le_replace.setObjectName("FindInput")
+        self.le_replace.setPlaceholderText("Replacement")
+        self.btn_replace_current = QPushButton("Replace")
+        self.btn_replace_current.clicked.connect(self.replace_current_match)
+        self.btn_replace_all_current = QPushButton("All")
+        self.btn_replace_all_current.setToolTip("Replace all in current file")
+        self.btn_replace_all_current.clicked.connect(self.replace_all_in_current_file)
+        self.find_replace_widgets = [
+            self.lbl_replace,
+            self.le_replace,
+            self.btn_replace_current,
+            self.btn_replace_all_current,
+        ]
+        for widget in self.find_replace_widgets:
+            layout.addWidget(widget)
+            widget.setVisible(False)
+
+        self.btn_find_close = self._make_icon_button("x", "Close search (Esc)", self.hide_find_bar, size=24)
+        layout.addWidget(self.btn_find_close)
+
+        shortcut_next = QShortcut(QKeySequence("Return"), self.find_bar)
+        shortcut_next.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        shortcut_next.activated.connect(self.find_next_match)
+        shortcut_enter_next = QShortcut(QKeySequence("Enter"), self.find_bar)
+        shortcut_enter_next.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        shortcut_enter_next.activated.connect(self.find_next_match)
+        shortcut_prev = QShortcut(QKeySequence("Shift+Return"), self.find_bar)
+        shortcut_prev.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        shortcut_prev.activated.connect(self.find_previous_match)
+        shortcut_enter_prev = QShortcut(QKeySequence("Shift+Enter"), self.find_bar)
+        shortcut_enter_prev.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        shortcut_enter_prev.activated.connect(self.find_previous_match)
+        shortcut_close = QShortcut(QKeySequence("Esc"), self.find_bar)
+        shortcut_close.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        shortcut_close.activated.connect(self.hide_find_bar)
+
     def init_ui(self):
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
@@ -1036,10 +1471,20 @@ class DebuggerWindow(QMainWindow):
         self.right_splitter.addWidget(self.middle_splitter)
 
         # TabWidget 1: Editor Tabs
+        self.editor_container = QWidget()
+        editor_container_layout = QVBoxLayout(self.editor_container)
+        editor_container_layout.setContentsMargins(0, 0, 0, 0)
+        editor_container_layout.setSpacing(0)
+
         self.tab_widget = QTabWidget()
         self.tab_widget.setTabsClosable(True)
         self.tab_widget.tabCloseRequested.connect(self.close_tab)
-        self.middle_splitter.addWidget(self.tab_widget)
+        self.tab_widget.currentChanged.connect(self.on_editor_tab_changed)
+        editor_container_layout.addWidget(self.tab_widget, 1)
+
+        self.create_find_bar()
+        editor_container_layout.addWidget(self.find_bar)
+        self.middle_splitter.addWidget(self.editor_container)
 
         # Debug tool window: compact controls + debug tabs
         self.debug_panel = QFrame()
@@ -1146,6 +1591,12 @@ class DebuggerWindow(QMainWindow):
 
         self.debug_tabs.addTab(stack_widget, "Call Stack & Registers")
 
+        self.svd_panel = SvdRegisterPanel()
+        self.svd_panel.sig_load_requested.connect(self.select_svd_file)
+        self.svd_panel.sig_reload_requested.connect(self.reload_svd_file)
+        self.svd_panel.sig_refresh_requested.connect(self.request_svd_registers)
+        self.debug_tabs.addTab(self.svd_panel, "Peripheral Registers")
+
         # -- Right Panel (Watch Tree) --
         self.tree_watch = WatchTreeWidget()
         self.tree_watch.setMinimumWidth(150)
@@ -1221,7 +1672,10 @@ class DebuggerWindow(QMainWindow):
                                 self.target_type = str(target_type).strip()
                                 display = self.target_type if self.target_type else "Auto"
                                 self.btn_target.setText(f"Target: {display}")
+                            self.svd_file_path = str(data.get("svd_path", "") or "").strip()
                             self.restore_breakpoints(data.get("breakpoints", []))
+                            if self.svd_file_path and os.path.exists(self.svd_file_path):
+                                self.load_svd_file(self.svd_file_path, save=False, announce=False, quiet=True)
                     except:
                         pass
         finally:
@@ -1253,6 +1707,7 @@ class DebuggerWindow(QMainWindow):
             "cmake_options": self.le_cmake_opts.text(),
             "backend_type": self.cb_backend.currentText(),
             "target_type": self.target_type,
+            "svd_path": self.svd_file_path,
             "breakpoints": self.serialize_breakpoints()
         }
         try:
@@ -1298,6 +1753,10 @@ class DebuggerWindow(QMainWindow):
             self.project_dir = folder
             self.elf_parser = None
             self.current_firmware_path = None
+            self.svd_file_path = ""
+            self.svd_parser = None
+            if hasattr(self, "svd_panel"):
+                self.svd_panel.set_empty_state("Select an SVD file to populate the register tree.")
             self.clear_execution_location()
             self.all_symbols = []
             self.symbol_lookup = {}
@@ -1348,6 +1807,7 @@ class DebuggerWindow(QMainWindow):
                 return
 
         editor = CodeEditor()
+        editor.set_code_font_size(self.editor_font_size)
         editor.setPlainText(content)
 
         file_name = os.path.basename(path)
@@ -1360,6 +1820,8 @@ class DebuggerWindow(QMainWindow):
         editor.textChanged.connect(lambda: self.on_editor_changed(editor))
         editor.sig_breakpoint_toggled.connect(self.on_editor_breakpoint_toggled)
         editor.sig_jump_requested.connect(self.on_editor_jump_requested)
+        editor.sig_navigation_requested.connect(self.on_editor_navigation_requested)
+        editor.sig_zoom_requested.connect(self.zoom_editors)
 
         self.tab_files[editor] = path
         index = self.tab_widget.addTab(editor, file_name)
@@ -1421,6 +1883,513 @@ class DebuggerWindow(QMainWindow):
 
     def append_log(self, html_text):
         self.txt_log.appendHtml(html_text)
+
+    def active_code_editor(self):
+        editor = self.tab_widget.currentWidget() if hasattr(self, "tab_widget") else None
+        return editor if isinstance(editor, CodeEditor) else None
+
+    def on_editor_tab_changed(self, _index):
+        editor = self.active_code_editor()
+        if editor:
+            self.refresh_editor_breakpoint_markers(editor)
+            self.refresh_editor_execution_marker(editor)
+        if hasattr(self, "find_bar") and self.find_bar.isVisible():
+            self.update_find_results()
+
+    def _current_search_seed(self, editor=None):
+        editor = editor or self.active_code_editor()
+        if not editor:
+            return ""
+
+        cursor = editor.textCursor()
+        if cursor.hasSelection():
+            selected = cursor.selectedText().replace(chr(8233), "\n").strip()
+            if selected and "\n" not in selected and len(selected) <= 200:
+                return selected
+
+        if hasattr(editor, "word_under_cursor"):
+            return editor.word_under_cursor()
+        return ""
+
+    def set_find_replace_mode(self, replace_mode):
+        if not hasattr(self, "find_replace_widgets"):
+            return
+        for widget in self.find_replace_widgets:
+            widget.setVisible(bool(replace_mode))
+
+    def show_find_bar(self, replace_mode=False):
+        editor = self.active_code_editor()
+        if not editor:
+            self.statusBar().showMessage("Open a source file before searching.", 2000)
+            return
+
+        self.set_find_replace_mode(replace_mode)
+        seed = self._current_search_seed(editor)
+        self.find_bar.setVisible(True)
+        if seed:
+            self.le_find.setText(seed)
+        else:
+            self.update_find_results()
+        self.le_find.setFocus()
+        self.le_find.selectAll()
+
+    def hide_find_bar(self):
+        if hasattr(self, "find_bar"):
+            self.find_bar.setVisible(False)
+        self._find_matches = []
+        self._find_current_index = -1
+        for editor in list(self.tab_files.keys()):
+            if hasattr(editor, "clear_search_ranges"):
+                editor.clear_search_ranges()
+
+    def _literal_matches(self, text, query, case_sensitive=False, limit=None):
+        if not text or not query:
+            return []
+        haystack = text if case_sensitive else text.lower()
+        needle = query if case_sensitive else query.lower()
+        if not needle:
+            return []
+
+        matches = []
+        start = 0
+        step = max(1, len(needle))
+        while True:
+            pos = haystack.find(needle, start)
+            if pos < 0:
+                break
+            matches.append((pos, len(query)))
+            if limit is not None and len(matches) >= limit:
+                break
+            start = pos + step
+        return matches
+
+    def _find_index_at_or_after_cursor(self, editor, matches):
+        if not matches:
+            return -1
+        position = editor.textCursor().selectionStart()
+        for index, (start, _length) in enumerate(matches):
+            if start >= position:
+                return index
+        return 0
+
+    def _sync_find_status(self):
+        total = len(self._find_matches)
+        if total <= 0:
+            self.lbl_find_status.setText("0/0")
+            enabled = False
+        else:
+            self.lbl_find_status.setText(f"{self._find_current_index + 1}/{total}")
+            enabled = True
+        for button in (
+            self.btn_find_prev,
+            self.btn_find_next,
+            self.btn_replace_current,
+            self.btn_replace_all_current,
+        ):
+            button.setEnabled(enabled)
+
+    def update_find_results(self):
+        if not hasattr(self, "le_find"):
+            return
+        editor = self.active_code_editor()
+        if not editor:
+            return
+
+        query = self.le_find.text()
+        matches = self._literal_matches(
+            editor.toPlainText(),
+            query,
+            case_sensitive=self.chk_find_case.isChecked()
+        )
+        previous = None
+        if 0 <= self._find_current_index < len(self._find_matches):
+            previous = self._find_matches[self._find_current_index]
+
+        self._find_matches = matches
+        if not matches:
+            self._find_current_index = -1
+            if hasattr(editor, "clear_search_ranges"):
+                editor.clear_search_ranges()
+            self._sync_find_status()
+            return
+
+        if previous in matches:
+            self._find_current_index = matches.index(previous)
+        else:
+            self._find_current_index = self._find_index_at_or_after_cursor(editor, matches)
+        self._select_find_match(self._find_current_index, center=False)
+        self._sync_find_status()
+
+    def _select_find_match(self, index, center=False):
+        editor = self.active_code_editor()
+        if not editor or not (0 <= index < len(self._find_matches)):
+            return False
+
+        self._find_current_index = index
+        start, length = self._find_matches[index]
+        cursor = editor.textCursor()
+        cursor.setPosition(start)
+        cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+        if center:
+            editor.centerCursor()
+        else:
+            editor.ensureCursorVisible()
+        if hasattr(editor, "set_search_ranges"):
+            editor.set_search_ranges(self._find_matches, self._find_matches[index])
+        self._sync_find_status()
+        return True
+
+    def find_next_match(self):
+        if not self._find_matches:
+            self.update_find_results()
+        if not self._find_matches:
+            return
+        next_index = (self._find_current_index + 1) % len(self._find_matches)
+        self._select_find_match(next_index)
+
+    def find_previous_match(self):
+        if not self._find_matches:
+            self.update_find_results()
+        if not self._find_matches:
+            return
+        prev_index = (self._find_current_index - 1) % len(self._find_matches)
+        self._select_find_match(prev_index)
+
+    def replace_current_match(self):
+        editor = self.active_code_editor()
+        if not editor:
+            return
+        if not self._find_matches:
+            self.update_find_results()
+        if not self._find_matches or not (0 <= self._find_current_index < len(self._find_matches)):
+            return
+
+        start, length = self._find_matches[self._find_current_index]
+        cursor = editor.textCursor()
+        cursor.setPosition(start)
+        cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+        cursor.insertText(self.le_replace.text())
+        self.update_find_results()
+
+    def replace_all_in_current_file(self):
+        editor = self.active_code_editor()
+        query = self.le_find.text()
+        if not editor or not query:
+            return
+        pattern = re.compile(
+            re.escape(query),
+            0 if self.chk_find_case.isChecked() else re.IGNORECASE
+        )
+        new_text, count = pattern.subn(lambda _match: self.le_replace.text(), editor.toPlainText())
+        if count <= 0:
+            self.statusBar().showMessage("No matches in current file.", 1800)
+            return
+
+        cursor = editor.textCursor()
+        cursor.beginEditBlock()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.insertText(new_text)
+        cursor.endEditBlock()
+        self.statusBar().showMessage(f"Replaced {count} matches in current file.", 2500)
+        self.update_find_results()
+
+    def open_global_search(self, replace_mode=False):
+        seed = self._current_search_seed()
+        dialog = GlobalSearchDialog(self, replace_mode=replace_mode, query=seed)
+        dialog.exec()
+
+    def _search_skip_dir(self, dirname):
+        name = dirname.lower()
+        return (
+            name in {
+                ".git", ".hg", ".svn", ".idea", ".vs", "__pycache__",
+                "build", "dist", "node_modules", ".venv", "venv", "env",
+            }
+            or name.startswith("cmake-build")
+        )
+
+    def _search_skip_file(self, path):
+        ext = os.path.splitext(path)[1].lower()
+        if ext in {
+            ".elf", ".axf", ".bin", ".o", ".obj", ".a", ".lib", ".dll",
+            ".exe", ".pyc", ".pyd", ".png", ".jpg", ".jpeg", ".gif",
+            ".bmp", ".ico", ".zip", ".7z", ".rar", ".pdf",
+        }:
+            return True
+        try:
+            if os.path.getsize(path) > 2 * 1024 * 1024:
+                return True
+            with open(path, "rb") as f:
+                return b"\0" in f.read(2048)
+        except Exception:
+            return True
+
+    def iter_project_search_files(self):
+        if not self.project_dir:
+            return
+        for root, dirs, files in os.walk(self.project_dir):
+            dirs[:] = [name for name in dirs if not self._search_skip_dir(name)]
+            for name in files:
+                path = os.path.join(root, name)
+                if not self._search_skip_file(path):
+                    yield os.path.normpath(path)
+
+    def find_open_editor_for_path(self, path):
+        for editor, editor_path in self.tab_files.items():
+            if self.source_paths_match(editor_path, path):
+                return editor
+        return None
+
+    def read_project_text(self, path):
+        editor = self.find_open_editor_for_path(path)
+        if editor:
+            return editor.toPlainText()
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read()
+        except UnicodeDecodeError:
+            try:
+                with open(path, "r", encoding="gbk", errors="ignore") as f:
+                    return f.read()
+            except Exception:
+                return None
+        except Exception:
+            return None
+
+    def search_project_text(self, query, case_sensitive=False):
+        results = []
+        if not self.project_dir or not query:
+            return results
+
+        scanned = 0
+        for path in self.iter_project_search_files():
+            scanned += 1
+            text = self.read_project_text(path)
+            if text is None:
+                continue
+            remaining = self.search_result_limit - len(results)
+            if remaining <= 0:
+                break
+            for start, length in self._literal_matches(text, query, case_sensitive, limit=remaining):
+                line_start = text.rfind("\n", 0, start) + 1
+                line_end = text.find("\n", start)
+                if line_end < 0:
+                    line_end = len(text)
+                preview = text[line_start:line_end].strip()
+                if len(preview) > 240:
+                    preview = preview[:237] + "..."
+                try:
+                    rel_path = os.path.relpath(path, self.project_dir)
+                except ValueError:
+                    rel_path = path
+                results.append({
+                    "path": path,
+                    "rel_path": rel_path,
+                    "line": text.count("\n", 0, start) + 1,
+                    "column": start - line_start,
+                    "length": length,
+                    "preview": preview,
+                })
+                if len(results) >= self.search_result_limit:
+                    break
+            if scanned % 200 == 0:
+                QApplication.processEvents()
+        return results
+
+    def select_text_location(self, editor, line_num, column=0, length=0, center=True):
+        if not isinstance(editor, QPlainTextEdit):
+            return False
+        block = editor.document().findBlockByLineNumber(int(line_num) - 1)
+        if not block.isValid():
+            return False
+        start = block.position() + max(0, int(column or 0))
+        cursor = editor.textCursor()
+        cursor.setPosition(start)
+        if length and length > 0:
+            cursor.setPosition(start + int(length), QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(cursor)
+        if center:
+            editor.centerCursor()
+        else:
+            editor.ensureCursorVisible()
+        return True
+
+    def open_search_result(self, result):
+        if not result:
+            return False
+        origin = self.current_editor_location()
+        opened = self.open_source_location(result.get("path"), result.get("line"), center=True)
+        if not opened:
+            return False
+        editor = self.active_code_editor()
+        self.select_text_location(
+            editor,
+            result.get("line", 1),
+            result.get("column", 0),
+            result.get("length", 0),
+            center=True
+        )
+        destination = self.current_editor_location()
+        if origin and not self._locations_equal(origin, destination):
+            self.push_navigation_location(origin)
+        return True
+
+    def write_project_text(self, path, new_text):
+        editor = self.find_open_editor_for_path(path)
+        if editor:
+            index = self.tab_widget.indexOf(editor)
+            was_dirty = index >= 0 and self.tab_widget.tabText(index).startswith("*")
+            cursor = editor.textCursor()
+            cursor.beginEditBlock()
+            cursor.select(QTextCursor.SelectionType.Document)
+            cursor.insertText(new_text)
+            cursor.endEditBlock()
+            if not was_dirty:
+                self.save_editor(editor)
+            return True, was_dirty
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(new_text)
+            return True, False
+        except Exception as exc:
+            self.append_log(
+                f"<span style='color:#e06c75'>[Replace] Failed to write {path}: {exc}</span><br>"
+            )
+            return False, False
+
+    def replace_project_text(self, query, replacement, case_sensitive=False):
+        stats = {"matches": 0, "files": 0, "dirty_open_files": 0}
+        if not self.project_dir or not query:
+            return stats
+        pattern = re.compile(
+            re.escape(query),
+            0 if case_sensitive else re.IGNORECASE
+        )
+
+        dirty_open_files = set()
+        for path in self.iter_project_search_files():
+            text = self.read_project_text(path)
+            if text is None:
+                continue
+            new_text, count = pattern.subn(lambda _match: replacement, text)
+            if count <= 0:
+                continue
+            ok, left_dirty = self.write_project_text(path, new_text)
+            if not ok:
+                continue
+            stats["matches"] += count
+            stats["files"] += 1
+            if left_dirty:
+                dirty_open_files.add(path)
+
+        stats["dirty_open_files"] = len(dirty_open_files)
+        self.append_log(
+            f"<span style='color:#98c379'>[Replace] {stats['matches']} matches in {stats['files']} files.</span><br>"
+        )
+        return stats
+
+    def zoom_editors(self, delta):
+        delta = int(delta or 0)
+        if delta == 0:
+            return
+        self.set_editor_font_size(self.editor_font_size + delta)
+
+    def reset_editor_zoom(self):
+        self.set_editor_font_size(10)
+
+    def set_editor_font_size(self, point_size, save=True):
+        point_size = max(8, min(24, int(point_size)))
+        if point_size == self.editor_font_size:
+            return
+        self.editor_font_size = point_size
+        for editor in list(self.tab_files.keys()):
+            if hasattr(editor, "set_code_font_size"):
+                editor.set_code_font_size(point_size)
+        if save:
+            QSettings("MyDebugger", "Config").setValue("editor_font_size", point_size)
+        self.statusBar().showMessage(f"Editor font size: {point_size} pt", 1200)
+
+    def current_editor_location(self, editor=None):
+        if editor is None:
+            editor = self.tab_widget.currentWidget()
+        if not isinstance(editor, QPlainTextEdit):
+            return None
+        path = self.tab_files.get(editor, "")
+        if not path:
+            return None
+        cursor = editor.textCursor()
+        return (
+            os.path.normpath(path),
+            cursor.blockNumber() + 1,
+            cursor.positionInBlock()
+        )
+
+    def _locations_equal(self, left, right):
+        if not left or not right:
+            return False
+        return (
+            self.source_paths_match(left[0], right[0])
+            and int(left[1]) == int(right[1])
+            and int(left[2]) == int(right[2])
+        )
+
+    def push_navigation_location(self, location):
+        if not location or self._nav_restoring:
+            return
+        if self._nav_back_stack and self._locations_equal(self._nav_back_stack[-1], location):
+            return
+        self._nav_back_stack.append(location)
+        if len(self._nav_back_stack) > 100:
+            self._nav_back_stack = self._nav_back_stack[-100:]
+        self._nav_forward_stack.clear()
+
+    def on_editor_navigation_requested(self, direction):
+        if direction == "back":
+            self.navigate_back()
+        elif direction == "forward":
+            self.navigate_forward()
+
+    def navigate_back(self):
+        current = self.current_editor_location()
+        while self._nav_back_stack:
+            location = self._nav_back_stack.pop()
+            if self._locations_equal(location, current):
+                continue
+            if current:
+                self._nav_forward_stack.append(current)
+            if self.restore_navigation_location(location):
+                return True
+        self.statusBar().showMessage("No previous edit location", 1500)
+        return False
+
+    def navigate_forward(self):
+        current = self.current_editor_location()
+        while self._nav_forward_stack:
+            location = self._nav_forward_stack.pop()
+            if self._locations_equal(location, current):
+                continue
+            if current:
+                self._nav_back_stack.append(current)
+            if self.restore_navigation_location(location):
+                return True
+        self.statusBar().showMessage("No next edit location", 1500)
+        return False
+
+    def restore_navigation_location(self, location):
+        if not location:
+            return False
+        path, line_num, column = location
+        self._nav_restoring = True
+        try:
+            if not self.open_source_location(path, line_num, center=True):
+                return False
+            editor = self.tab_widget.currentWidget()
+            if isinstance(editor, QPlainTextEdit):
+                self.set_editor_cursor_location(editor, line_num, column, center=True)
+            return True
+        finally:
+            self._nav_restoring = False
 
     def _norm_source_path(self, path):
         if not path:
@@ -1539,6 +2508,24 @@ class DebuggerWindow(QMainWindow):
 
         return raw
 
+    def set_editor_cursor_location(self, editor, line_num, column=0, center=True):
+        if not isinstance(editor, QPlainTextEdit) or not line_num or line_num <= 0:
+            return False
+
+        doc = editor.document()
+        block = doc.findBlockByLineNumber(int(line_num) - 1)
+        if not block.isValid():
+            return False
+
+        max_column = max(0, block.length() - 1)
+        column = max(0, min(int(column or 0), max_column))
+        cursor = editor.textCursor()
+        cursor.setPosition(block.position() + column)
+        editor.setTextCursor(cursor)
+        if center:
+            editor.centerCursor()
+        return True
+
     def open_source_location(self, file_path, line_num=0, center=True):
         abs_path = self.resolve_source_path(file_path)
         if not abs_path or not os.path.exists(abs_path):
@@ -1548,14 +2535,7 @@ class DebuggerWindow(QMainWindow):
         self.open_file_in_tab(abs_path)
         editor = self.tab_widget.currentWidget()
         if isinstance(editor, QPlainTextEdit) and line_num and line_num > 0:
-            doc = editor.document()
-            block = doc.findBlockByLineNumber(int(line_num) - 1)
-            if block.isValid():
-                cursor = editor.textCursor()
-                cursor.setPosition(block.position())
-                editor.setTextCursor(cursor)
-                if center:
-                    editor.centerCursor()
+            self.set_editor_cursor_location(editor, line_num, 0, center=center)
         self.refresh_editor_execution_marker(editor)
         return True
 
@@ -1641,7 +2621,13 @@ class DebuggerWindow(QMainWindow):
         word = (word or "").strip()
         if not word:
             return
-        if not self.jump_to_symbol(word):
+        origin = self.current_editor_location(editor)
+        if self.jump_to_symbol(word):
+            destination = self.current_editor_location()
+            if origin and not self._locations_equal(origin, destination):
+                self.push_navigation_location(origin)
+            return
+        else:
             self.statusBar().showMessage(f"Cannot find source location for '{word}'", 3000)
 
     def jump_to_symbol(self, word):
@@ -1831,10 +2817,14 @@ class DebuggerWindow(QMainWindow):
         if self.engine and self.engine.isRunning():
             self.engine.stop_engine()
 
-            if self.scope_process and self.scope_process.is_alive():
-                self.scope_process.terminate()
-                self.scope_process.join(0.5)
+            if self.scope_process:
+                if self.scope_process.is_alive():
+                    self.scope_process.terminate()
+                    self.scope_process.join(0.5)
                 self.scope_process = None
+                self._invalidate_scope_session()
+                self._drain_queue(self.scope_data_queue)
+                self._drain_queue(self.scope_cmd_queue)
 
             try: self.engine.sig_data.disconnect()
             except: pass
@@ -1843,6 +2833,8 @@ class DebuggerWindow(QMainWindow):
             try: self.engine.sig_error.disconnect()
             except: pass
             try: self.engine.sig_regs_and_stack.disconnect()
+            except: pass
+            try: self.engine.sig_svd_registers.disconnect()
             except: pass
             try: self.engine.sig_breakpoint_hit.disconnect()
             except: pass
@@ -1862,6 +2854,9 @@ class DebuggerWindow(QMainWindow):
             # 清空寄存器表和栈
             self.tbl_regs.setRowCount(0)
             self.tbl_stack.setRowCount(0)
+            if hasattr(self, "svd_panel"):
+                self.svd_panel.clear_values()
+                self.svd_panel.set_running_state(True)
         else:
             config = self.get_backend_config()
             
@@ -1876,10 +2871,14 @@ class DebuggerWindow(QMainWindow):
             self.engine.sig_data.connect(self.tree_watch.update_data)
             self.engine.sig_error.connect(self.on_monitor_error)
             self.engine.sig_regs_and_stack.connect(self.on_regs_and_stack_received)
+            self.engine.sig_svd_registers.connect(self.on_svd_registers_received)
             self.engine.sig_breakpoint_hit.connect(self.on_breakpoint_hit)
 
             self.engine.start()
+            self.sync_svd_plan()
             self.sync_engine_targets()
+            if hasattr(self, "svd_panel"):
+                self.svd_panel.set_running_state(True)
 
             # 同步 breakpoints
             for bp in self.iter_breakpoints():
@@ -1936,6 +2935,8 @@ class DebuggerWindow(QMainWindow):
             return
         if not self._ensure_pyocd_debug_target("Continue"):
             return
+        if hasattr(self, "svd_panel"):
+            self.svd_panel.set_running_state(True)
         self.engine.continue_run()
         self.statusBar().showMessage("Sent Continue Command")
 
@@ -1944,6 +2945,8 @@ class DebuggerWindow(QMainWindow):
             return
         if not self._ensure_pyocd_debug_target("Halt"):
             return
+        if hasattr(self, "svd_panel"):
+            self.svd_panel.set_running_state(True)
         self.engine.halt_target()
         self.statusBar().showMessage("Sent Halt Command")
 
@@ -1952,6 +2955,8 @@ class DebuggerWindow(QMainWindow):
             return
         if not self._ensure_pyocd_debug_target("Step Into"):
             return
+        if hasattr(self, "svd_panel"):
+            self.svd_panel.set_running_state(True)
         self.engine.step_into()
         self.statusBar().showMessage("Sent Step Into Command")
 
@@ -1960,6 +2965,8 @@ class DebuggerWindow(QMainWindow):
             return
         if not self._ensure_pyocd_debug_target("Step Over"):
             return
+        if hasattr(self, "svd_panel"):
+            self.svd_panel.set_running_state(True)
         self.engine.step_over()
         self.statusBar().showMessage("Sent Step Over Command")
 
@@ -1968,6 +2975,8 @@ class DebuggerWindow(QMainWindow):
             return
         if not self._ensure_pyocd_debug_target("Step Out"):
             return
+        if hasattr(self, "svd_panel"):
+            self.svd_panel.set_running_state(True)
         self.engine.step_out()
         self.statusBar().showMessage("Sent Step Out Command")
 
@@ -1976,13 +2985,18 @@ class DebuggerWindow(QMainWindow):
             return
         if not self._ensure_pyocd_debug_target("Toggle Halt"):
             return
+        if hasattr(self, "svd_panel"):
+            self.svd_panel.set_running_state(True)
         self.engine.toggle_halt()
         QTimer.singleShot(200, self.request_regs_and_stack)
 
     def on_reset_click(self):
         if self.engine and self.engine.isRunning():
+            if hasattr(self, "svd_panel"):
+                self.svd_panel.set_running_state(True)
             self.engine.trigger_reset()
             self.statusBar().showMessage("Sent Reset Command")
+            QTimer.singleShot(200, self.request_regs_and_stack)
             # 延时更新寄存器
             QTimer.singleShot(200, self.request_regs_and_stack)
         else:
@@ -1991,6 +3005,83 @@ class DebuggerWindow(QMainWindow):
     def sync_engine_targets(self):
         if self.engine and self.engine.isRunning():
             self.engine.update_targets(self.tree_watch.get_watch_symbols())
+
+    def sync_svd_plan(self):
+        if self.engine and self.engine.isRunning() and hasattr(self, "svd_panel"):
+            self.engine.update_svd_plan(self.svd_panel.build_refresh_plan())
+
+    def select_svd_file(self):
+        start_dir = self.project_dir or os.path.dirname(self.svd_file_path) or self.global_cfg_dir
+        f, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select SVD File",
+            start_dir,
+            "SVD Files (*.svd);;XML Files (*.xml);;All Files (*)"
+        )
+        if f:
+            self.load_svd_file(f, save=True, announce=True)
+
+    def reload_svd_file(self):
+        if self.svd_file_path:
+            self.load_svd_file(self.svd_file_path, save=False, announce=False)
+        else:
+            self.select_svd_file()
+
+    def load_svd_file(self, path, save=True, announce=True, quiet=False):
+        path = os.path.normpath(str(path or "").strip())
+        if not path:
+            return False
+        if not os.path.exists(path):
+            if not quiet:
+                QMessageBox.warning(self, "SVD Load Error", f"SVD file not found:\n{path}")
+            if hasattr(self, "svd_panel"):
+                self.svd_panel.set_empty_state("Select an SVD file to populate the register tree.")
+            return False
+
+        try:
+            parser = SvdParser()
+            device = parser.parse_file(path)
+        except Exception as e:
+            if not quiet:
+                QMessageBox.warning(self, "SVD Load Error", f"Failed to parse SVD:\n{e}")
+            return False
+
+        self.svd_parser = parser
+        self.svd_file_path = path
+        if hasattr(self, "svd_panel"):
+            self.svd_panel.set_device(device, path)
+            if self.engine and self.engine.isRunning():
+                self.svd_panel.set_running_state(True)
+        self.sync_svd_plan()
+        if save:
+            self.save_project_settings()
+        if announce:
+            self.statusBar().showMessage(f"Loaded SVD: {os.path.basename(path)}", 4000)
+        return True
+
+    def request_svd_registers(self):
+        if self.engine and self.engine.isRunning():
+            self.sync_svd_plan()
+            self.engine.read_svd_registers()
+        elif hasattr(self, "svd_panel"):
+            self.svd_panel.clear_values()
+
+    def on_svd_registers_received(self, payload):
+        if not hasattr(self, "svd_panel"):
+            return
+        values, halted, message = {}, False, ""
+        if isinstance(payload, tuple):
+            if len(payload) >= 3:
+                values, halted, message = payload[0], payload[1], payload[2]
+            elif len(payload) == 2:
+                values, halted = payload
+            elif len(payload) == 1:
+                values = payload[0]
+                halted = True
+        elif isinstance(payload, dict):
+            values = payload
+            halted = True
+        self.svd_panel.apply_refresh_result(values or {}, bool(halted), str(message or ""))
 
     # ----------------- 示波器桥接 -----------------
     def open_scope(self):
@@ -2004,23 +3095,31 @@ class DebuggerWindow(QMainWindow):
             self.scope_process.join(0.2)
             self.scope_process = None
 
+        session_id = self._next_scope_session_id()
         self._drain_queue(self.scope_data_queue)
         self._drain_queue(self.scope_cmd_queue)
 
         from ui.scope_window import run_scope_app
         self.scope_process = multiprocessing.Process(
             target=run_scope_app,
-            args=(self.scope_data_queue, self.scope_cmd_queue, self.is_dark_mode)
+            args=(self.scope_data_queue, self.scope_cmd_queue, self.is_dark_mode, session_id)
         )
         self.scope_process.start()
-        self._push_scope_symbols()
+        self.scope_data_queue.put(('RESET', int(session_id), None))
+        self._push_scope_symbols(session_id)
         self.engine.update_scope_targets(self.scope_symbols)
         self.engine.set_scope_freq(self.current_scope_freq)
+        QTimer.singleShot(150, lambda sid=session_id: self._sync_scope_window(sid))
 
     def poll_scope_cmds(self):
         while True:
             try:
-                cmd, payload = self.scope_cmd_queue.get_nowait()
+                msg = self.scope_cmd_queue.get_nowait()
+                cmd, session_id, payload = self._scope_message_parts(msg)
+                if cmd is None:
+                    continue
+                if not self._scope_session_matches(session_id):
+                    continue
                 if cmd == 'SET_FREQ':
                     self.current_scope_freq = payload
                     if self.engine:
@@ -2030,13 +3129,16 @@ class DebuggerWindow(QMainWindow):
                 elif cmd == 'CLEAR_SYMBOLS':
                     self.clear_scope_symbols()
                 elif cmd == 'CLOSED':
-                    self.on_scope_closed()
+                    self.on_scope_closed(session_id)
             except Empty:
                 break
             except:
                 break
 
-    def on_scope_closed(self):
+    def on_scope_closed(self, session_id=None):
+        if session_id is not None and not self._scope_session_matches(session_id):
+            return
+        self._invalidate_scope_session()
         if self.engine and self.engine.isRunning():
             self.engine.update_scope_targets([])
         if self.scope_process:
@@ -2101,7 +3203,9 @@ class DebuggerWindow(QMainWindow):
             self.engine.update_scope_targets([])
         self.statusBar().showMessage("Cleared scope variables", 3000)
 
-    def _push_scope_symbols(self):
+    def _push_scope_symbols(self, session_id=None):
+        if session_id is None:
+            session_id = self.scope_session_id
         sym_dict = {
             s.addr: {
                 'name': s.name,
@@ -2110,7 +3214,7 @@ class DebuggerWindow(QMainWindow):
             }
             for s in self.scope_symbols
         }
-        self.scope_data_queue.put(('SYMBOLS', sym_dict))
+        self.scope_data_queue.put(('SYMBOLS', int(session_id), sym_dict))
 
     def on_memory_write(self, addr, data):
         if self.engine and self.engine.isRunning():
@@ -2586,6 +3690,10 @@ class DebuggerWindow(QMainWindow):
         s = QSettings("MyDebugger", "Config")
         t = s.value("target_type")
         self._set_target_type(t, save=False)
+        try:
+            self.set_editor_font_size(int(s.value("editor_font_size", self.editor_font_size)), save=False)
+        except (TypeError, ValueError):
+            self.set_editor_font_size(10, save=False)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -2603,9 +3711,12 @@ class DebuggerWindow(QMainWindow):
             if hasattr(editor, "refresh_theme"):
                 editor.refresh_theme()
         if self.scope_process and self.scope_process.is_alive():
-            self.scope_data_queue.put(('THEME', self.is_dark_mode))
+            self.scope_data_queue.put(('THEME', int(self.scope_session_id), self.is_dark_mode))
 
     def closeEvent(self, e):
+        app = QApplication.instance()
+        if app:
+            app.removeEventFilter(self)
         if self.engine:
             self.engine.stop_engine()
             self.engine.wait(1000)

@@ -136,6 +136,48 @@ QLineEdit, QComboBox {
 QLineEdit:focus, QComboBox:focus {
     border-color: #528bff;
 }
+QCheckBox {
+    spacing: 6px;
+    color: #abb2bf;
+}
+QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #3e4451;
+    border-radius: 3px;
+    background-color: #1f2329;
+}
+QCheckBox::indicator:checked {
+    background-color: #528bff;
+    border-color: #528bff;
+}
+QFrame#FindBar {
+    background-color: #21252b;
+    border-top: 1px solid #3a3f4b;
+}
+QLineEdit#FindInput {
+    background-color: #1f2329;
+    border-color: #3e4451;
+    min-width: 170px;
+}
+QLabel#FindStatusLabel,
+QLabel#SearchStatusLabel,
+QLabel#SearchScopeLabel {
+    color: #8b93a1;
+}
+QPushButton#SearchReplaceButton {
+    background-color: #528bff;
+    color: #ffffff;
+    border: none;
+    font-weight: 600;
+}
+QTableWidget#SearchResultsTable {
+    background-color: #21252b;
+    alternate-background-color: #252a32;
+    border: 1px solid #3a3f4b;
+    color: #abb2bf;
+    gridline-color: #333946;
+}
 QComboBox::drop-down {
     border: none;
     width: 20px;
@@ -277,6 +319,40 @@ QPushButton#ScopeRemoveButton:hover {
     background-color: #5a3038;
     border-color: #e06c75;
 }
+QWidget#SvdPanel {
+    background-color: #282c34;
+}
+QTreeWidget#SvdTree, QTableWidget#SvdFieldsTable {
+    background-color: #21252b;
+    alternate-background-color: #252a32;
+    border: 1px solid #3a3f4b;
+    color: #abb2bf;
+    gridline-color: #333946;
+    selection-background-color: #353b45;
+}
+QFrame#SvdInspector {
+    background-color: #21252b;
+    border: 1px solid #3a3f4b;
+    border-radius: 4px;
+}
+QLabel#SvdStatusLabel,
+QLabel#SvdHintLabel {
+    color: #8b93a1;
+}
+QLabel#SvdInspectorTitle {
+    color: #d7dae0;
+    font-weight: 600;
+}
+QLabel#SvdInspectorValue {
+    color: #abb2bf;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+}
+QSplitter#SvdSplitter::handle {
+    background-color: #343a45;
+}
+QSplitter#SvdSplitter::handle:hover {
+    background-color: #528bff;
+}
 
 QPlainTextEdit {
     background-color: #282c34;
@@ -285,7 +361,6 @@ QPlainTextEdit {
     selection-background-color: #3e5f9f;
     selection-color: #ffffff;
     font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
-    font-size: 10pt;
 }
 QPlainTextEdit#CodeEditor {
     background-color: #282c34;
@@ -395,6 +470,48 @@ QLineEdit, QComboBox {
     color: #2b2f36;
 }
 QLineEdit:focus, QComboBox:focus { border-color: #477be8; }
+QCheckBox {
+    spacing: 6px;
+    color: #2b2f36;
+}
+QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #cbd2df;
+    border-radius: 3px;
+    background-color: #ffffff;
+}
+QCheckBox::indicator:checked {
+    background-color: #477be8;
+    border-color: #477be8;
+}
+QFrame#FindBar {
+    background-color: #ffffff;
+    border-top: 1px solid #d8dde8;
+}
+QLineEdit#FindInput {
+    background-color: #ffffff;
+    border-color: #cbd2df;
+    min-width: 170px;
+}
+QLabel#FindStatusLabel,
+QLabel#SearchStatusLabel,
+QLabel#SearchScopeLabel {
+    color: #6b7280;
+}
+QPushButton#SearchReplaceButton {
+    background-color: #477be8;
+    color: #ffffff;
+    border: none;
+    font-weight: 600;
+}
+QTableWidget#SearchResultsTable {
+    background-color: #ffffff;
+    alternate-background-color: #f7f9fc;
+    border: 1px solid #d8dde8;
+    color: #2b2f36;
+    gridline-color: #e5e9f0;
+}
 QTreeWidget, QTreeView, QTableWidget {
     background-color: #ffffff;
     alternate-background-color: #f7f9fc;
@@ -489,13 +606,46 @@ QPushButton#ScopeRemoveButton:hover {
     background-color: #dc2626;
     border-color: #dc2626;
 }
+QWidget#SvdPanel {
+    background-color: #f4f6fa;
+}
+QTreeWidget#SvdTree, QTableWidget#SvdFieldsTable {
+    background-color: #ffffff;
+    alternate-background-color: #f7f9fc;
+    border: 1px solid #d8dde8;
+    color: #2b2f36;
+    gridline-color: #e5e9f0;
+    selection-background-color: #dbe8ff;
+}
+QFrame#SvdInspector {
+    background-color: #ffffff;
+    border: 1px solid #d8dde8;
+    border-radius: 4px;
+}
+QLabel#SvdStatusLabel,
+QLabel#SvdHintLabel {
+    color: #6b7280;
+}
+QLabel#SvdInspectorTitle {
+    color: #111827;
+    font-weight: 600;
+}
+QLabel#SvdInspectorValue {
+    color: #2b2f36;
+    font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+}
+QSplitter#SvdSplitter::handle {
+    background-color: #d8dde8;
+}
+QSplitter#SvdSplitter::handle:hover {
+    background-color: #477be8;
+}
 QPlainTextEdit {
     background-color: #ffffff;
     color: #2b2f36;
     border: 1px solid #d8dde8;
     selection-background-color: #b8d5ff;
     font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
-    font-size: 10pt;
 }
 QPlainTextEdit#CodeEditor { border: none; }
 QWidget#LineNumberArea {

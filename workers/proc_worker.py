@@ -35,6 +35,8 @@ CMD_STEP_INTO = 'STEP_INTO'
 CMD_STEP_OVER = 'STEP_OVER'
 CMD_STEP_OUT = 'STEP_OUT'
 CMD_UPDATE_ELF_PATH = 'UPDATE_ELF_PATH'
+CMD_UPDATE_SVD_PLAN = 'UPDATE_SVD_PLAN'
+CMD_READ_SVD_REGISTERS = 'READ_SVD_REGISTERS'
 
 
 class MonitorProcess(multiprocessing.Process):
@@ -59,6 +61,7 @@ class MonitorProcess(multiprocessing.Process):
         self._suspended_breakpoints = set()
         self._ignore_break_once = {}
         self._condition_eval = SafeConditionEvaluator()
+        self._svd_plan = []
 
     def run(self):
         try:
@@ -327,6 +330,8 @@ class MonitorProcess(multiprocessing.Process):
         elif cmd == CMD_UPDATE_ELF_PATH:
             self._elf_path = str(payload or "")
             self._load_elf_parser()
+        elif cmd == CMD_UPDATE_SVD_PLAN:
+            self._svd_plan = payload or []
         elif cmd == CMD_WRITE_MEM:
             addr, data = payload
             if self.backend and self.backend.is_connected():
@@ -393,10 +398,21 @@ class MonitorProcess(multiprocessing.Process):
                     if is_halt:
                         regs, stack_bytes = self._read_regs_and_stack()
                         self.result_queue.put(('REGS_AND_STACK', (regs, stack_bytes)))
+                        self._emit_svd_registers()
                     else:
                         self.result_queue.put(('REGS_AND_STACK', (None, b"")))
                 except Exception as e:
                     self.result_queue.put(('ERROR', f"Read Registers Failed: {e}"))
+        elif cmd == CMD_READ_SVD_REGISTERS:
+            if self.backend and self.backend.is_connected():
+                try:
+                    if self.backend.is_halted():
+                        values = self._read_svd_registers()
+                        self.result_queue.put(('SVD_REGISTERS', (values, True, "")))
+                    else:
+                        self.result_queue.put(('SVD_REGISTERS', ({}, False, "CPU running")))
+                except Exception as e:
+                    self.result_queue.put(('ERROR', f"Read SVD Registers Failed: {e}"))
 
     def _coerce_breakpoint(self, payload):
         if isinstance(payload, DebugBreakpoint):
@@ -575,6 +591,16 @@ class MonitorProcess(multiprocessing.Process):
     def _emit_regs_and_stack(self):
         regs, stack_bytes = self._read_regs_and_stack()
         self.result_queue.put(('REGS_AND_STACK', (regs, stack_bytes)))
+        self._emit_svd_registers()
+
+    def _emit_svd_registers(self):
+        if not self._svd_plan:
+            return
+        try:
+            values = self._read_svd_registers()
+            self.result_queue.put(('SVD_REGISTERS', (values, True, "")))
+        except Exception:
+            pass
 
     def _single_step_over_user_breakpoint(self, bp):
         self.backend.remove_breakpoint(bp.clean_addr)
@@ -735,6 +761,7 @@ class MonitorProcess(multiprocessing.Process):
             }))
             regs, stack_bytes = self._read_regs_and_stack()
             self.result_queue.put(('REGS_AND_STACK', (regs, stack_bytes)))
+            self._emit_svd_registers()
             return
 
         self.result_queue.put(('BREAKPOINT_HIT', {
@@ -837,6 +864,41 @@ class MonitorProcess(multiprocessing.Process):
             except Exception:
                 pass
         return regs, stack_bytes
+
+    def _read_svd_registers(self):
+        values = {}
+        if not self._svd_plan or not self.backend or not self.backend.is_connected():
+            return values
+
+        for block in self._svd_plan:
+            try:
+                start = int(self._get_plan_value(block, "start", 0))
+                end = int(self._get_plan_value(block, "end", start))
+                regs = self._get_plan_value(block, "registers", []) or []
+                if end <= start:
+                    continue
+                size = end - start
+                data = self.backend.read_bytes(start, size)
+                if not data:
+                    continue
+
+                for reg in regs:
+                    reg_addr = int(self._get_plan_value(reg, "absolute_address", self._get_plan_value(reg, "addr", 0)))
+                    reg_size = max(1, int(self._get_plan_value(reg, "size", 4) or 4))
+                    offset = reg_addr - start
+                    if offset < 0 or offset + reg_size > len(data):
+                        continue
+                    chunk = data[offset:offset + reg_size]
+                    values[reg_addr] = int.from_bytes(chunk.ljust(reg_size, b"\x00"), "little", signed=False)
+            except Exception:
+                continue
+
+        return values
+
+    def _get_plan_value(self, obj, key, default=None):
+        if isinstance(obj, dict):
+            return obj.get(key, default)
+        return getattr(obj, key, default)
 
     # ==========================================
     # STL 解析引擎

@@ -1,7 +1,7 @@
 import re
 from PyQt6.QtWidgets import QTreeWidget, QTreeWidgetItem, QMenu, \
-    QTreeWidgetItemIterator, QInputDialog, QApplication, QHeaderView, \
-    QMessageBox
+    QInputDialog, QApplication, QHeaderView, \
+    QMessageBox, QTreeWidgetItemIterator
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QBrush
 from core.types import SymbolInfo, SymbolMember
