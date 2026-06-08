@@ -4,6 +4,7 @@ import sys
 import os
 from datetime import datetime
 from collections import deque
+from itertools import islice
 from PyQt6.QtWidgets import (
     QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
     QSpinBox, QLabel, QApplication, QSpacerItem, QSizePolicy, QCheckBox,
@@ -138,10 +139,20 @@ class ModernScopeWidget(QWidget):
         self.last_mouse_pos = QPointF()
         self._hover_pos = None
         self._hover_state = None
+        self._render_pending = True
 
         self.render_timer = QTimer(self)
-        self.render_timer.timeout.connect(self.update)
-        self.render_timer.start(20)
+        self.render_timer.timeout.connect(self._flush_render)
+        self.render_timer.start(33)
+
+    def request_render(self):
+        self._render_pending = True
+
+    def _flush_render(self):
+        if not self._render_pending:
+            return
+        self._render_pending = False
+        self.update()
 
     def _plot_rect(self):
         return QRectF(
@@ -188,18 +199,27 @@ class ModernScopeWidget(QWidget):
             start_idx = end_idx
 
         visible_data = {}
-        all_vis_vals = []
+        has_visible_value = False
+        auto_min = 0.0
+        auto_max = 0.0
         for addr, dq in self.curves.items():
-            full_list = list(dq)
-            sliced = full_list[start_idx:end_idx]
+            sliced = list(islice(dq, start_idx, end_idx))
             visible_data[addr] = sliced
-            all_vis_vals.extend(v for v in sliced if not math.isnan(v))
+            for value in sliced:
+                if math.isnan(value):
+                    continue
+                if not has_visible_value:
+                    auto_min = auto_max = value
+                    has_visible_value = True
+                else:
+                    auto_min = min(auto_min, value)
+                    auto_max = max(auto_max, value)
 
         if self.auto_range:
-            if not all_vis_vals:
+            if not has_visible_value:
                 v_min, v_max = 0.0, 100.0
             else:
-                v_min, v_max = min(all_vis_vals), max(all_vis_vals)
+                v_min, v_max = auto_min, auto_max
                 if v_min == v_max:
                     v_min -= 1.0
                     v_max += 1.0
@@ -302,7 +322,7 @@ class ModernScopeWidget(QWidget):
         self._hover_pos = None
         self._hover_state = None
         self.sig_cursor_changed.emit(None)
-        self.update()
+        self.request_render()
 
     def update_symbols(self, sym_dict):
         normalized = {}
@@ -328,7 +348,7 @@ class ModernScopeWidget(QWidget):
             self.latest_values.clear()
             self.exact_view_offset = 0.0
 
-        self.update()
+        self.request_render()
 
     def add_data_batch(self, batch_list):
         if self.paused: return
@@ -361,6 +381,7 @@ class ModernScopeWidget(QWidget):
 
         if self._hover_pos is not None and not self.is_dragging:
             self._emit_hover_state()
+        self.request_render()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -409,6 +430,7 @@ class ModernScopeWidget(QWidget):
                 self.setCursor(Qt.CursorShape.CrossCursor)
             else:
                 self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.request_render()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -416,6 +438,7 @@ class ModernScopeWidget(QWidget):
             self._hover_pos = event.position()
             self._emit_hover_state()
             self.setCursor(Qt.CursorShape.CrossCursor)
+            self.request_render()
 
     def wheelEvent(self, event):
         delta = event.angleDelta().y()
@@ -436,6 +459,7 @@ class ModernScopeWidget(QWidget):
             self.sig_state_changed.emit(self.follow_latest, self.auto_range)
         if self._hover_pos is not None and not self.is_dragging:
             self._emit_hover_state()
+        self.request_render()
 
     def mouseDoubleClickEvent(self, event):
         self.auto_range = True
@@ -444,7 +468,7 @@ class ModernScopeWidget(QWidget):
         self.sig_state_changed.emit(self.follow_latest, self.auto_range)
         if self._hover_pos is not None:
             self._emit_hover_state()
-        self.update()
+        self.request_render()
 
     def leaveEvent(self, event):
         self._clear_hover_state()
@@ -1239,11 +1263,11 @@ class ScopeWindow(QMainWindow):
     def on_follow_toggled(self, state):
         self.scope.follow_latest = bool(state)
         self.chk_follow.setChecked(bool(state))
-        self.scope.update()
+        self.scope.request_render()
 
     def force_auto_range(self):
         self.scope.auto_range = True
-        self.scope.update()
+        self.scope.request_render()
 
     def on_scope_state_changed(self, follow, auto_y):
         self.chk_follow.blockSignals(True)
@@ -1275,7 +1299,7 @@ class ScopeWindow(QMainWindow):
         self.scope.curves.clear()
         self.scope.latest_values.clear()
         self.scope.exact_view_offset = 0.0
-        self.scope.update()
+        self.scope.request_render()
         self.on_cursor_changed(None)
         self.refresh_symbol_values()
 
@@ -1341,7 +1365,7 @@ class ScopeWindow(QMainWindow):
         ThemeManager.apply_theme(self, is_dark)
         app = QApplication.instance()
         if app: app.setProperty("is_dark_mode", is_dark)
-        self.scope.update()
+        self.scope.request_render()
 
     def closeEvent(self, event):
         self.receiver.stop()
