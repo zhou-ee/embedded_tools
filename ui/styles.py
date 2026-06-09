@@ -69,6 +69,16 @@ QFrame#ToolWindowHeader {
 QFrame#ToolWindowHeader:hover {
     background-color: #262b33;
 }
+QFrame#FloatingWindowHeader {
+    background-color: #21252b;
+    border-bottom: 1px solid #303642;
+    min-height: 30px;
+}
+QLabel#FloatingWindowTitle {
+    color: #d7dae0;
+    font-weight: 600;
+    padding: 0;
+}
 QLabel#ToolWindowTitle {
     color: #abb2bf;
     font-weight: 600;
@@ -678,6 +688,16 @@ QFrame#ToolWindowHeader {
 QFrame#ToolWindowHeader:hover {
     background-color: #f3f6fb;
 }
+QFrame#FloatingWindowHeader {
+    background-color: #ffffff;
+    border-bottom: 1px solid #d8dde8;
+    min-height: 30px;
+}
+QLabel#FloatingWindowTitle {
+    color: #334155;
+    font-weight: 600;
+    padding: 0;
+}
 QLabel#ToolWindowTitle {
     color: #334155;
     font-weight: 600;
@@ -1117,6 +1137,16 @@ QFrame#ToolWindowHeader {
 }
 QFrame#ToolWindowHeader:hover {
     background-color: #f0f2f5;
+}
+QFrame#FloatingWindowHeader {
+    background-color: #ffffff;
+    border-bottom: 1px solid #d7dae0;
+    min-height: 30px;
+}
+QLabel#FloatingWindowTitle {
+    color: #383a42;
+    font-weight: 600;
+    padding: 0;
 }
 QLabel#ToolWindowTitle {
     color: #383a42;

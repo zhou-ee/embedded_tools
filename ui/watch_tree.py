@@ -1,11 +1,12 @@
 import re
 from PyQt6.QtWidgets import QTreeWidget, QTreeWidgetItem, QMenu, \
-    QInputDialog, QApplication, QHeaderView, \
+    QInputDialog, QApplication, \
     QMessageBox, QTreeWidgetItemIterator
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QBrush
 from core.types import SymbolInfo, SymbolMember
 from core.decoder import DataDecoder
+from ui.components import ProportionalColumnController
 
 
 class WatchTreeWidget(QTreeWidget):
@@ -31,67 +32,21 @@ class WatchTreeWidget(QTreeWidget):
         self.itemChanged.connect(self._on_item_changed)  # type: ignore
 
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        header = self.header()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setStretchLastSection(False)
-
-        self._proportions = [0.35, 0.30, 0.20, 0.15]
-        self._is_resizing = False
-        header.sectionResized.connect(self._on_section_resized)  # type: ignore
+        self._column_controller = ProportionalColumnController(
+            self,
+            [0.35, 0.30, 0.20, 0.15],
+            min_width=52,
+        )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self._is_resizing: return
-        self._is_resizing = True
+        self._column_controller.resize_to_viewport()
+        self._column_controller.schedule_resize_to_viewport()
 
-        w = self.viewport().width()
-        total = 0
-        for i in range(self.columnCount() - 1):
-            cw = int(w * self._proportions[i])
-            self.setColumnWidth(i, cw)
-            total += cw
-
-        self.setColumnWidth(self.columnCount() - 1, w - total)
-        self._is_resizing = False
-
-    def _on_section_resized(self, logicalIndex, oldSize, newSize):
-        if self._is_resizing: return
-        w = self.viewport().width()
-        if w <= 0: return
-
-        self._is_resizing = True
-        min_other_width = 30 * (self.columnCount() - 1)
-        max_width = w - min_other_width
-        if newSize > max_width:
-            newSize = max_width
-            self.setColumnWidth(logicalIndex, newSize)
-
-        available_for_others = w - newSize
-        old_prop_others = sum(
-            self._proportions[i] for i in range(self.columnCount()) if
-            i != logicalIndex)
-        if old_prop_others <= 0: old_prop_others = 1.0
-
-        for i in range(self.columnCount()):
-            if i == logicalIndex:
-                self._proportions[i] = newSize / w
-            else:
-                normalized_prop = self._proportions[i] / old_prop_others
-                new_other_size = int(available_for_others * normalized_prop)
-                self.setColumnWidth(i, new_other_size)
-                self._proportions[i] = new_other_size / w
-
-        remainder = w - sum(
-            self.columnWidth(i) for i in range(self.columnCount()))
-        if remainder != 0:
-            last_idx = self.columnCount() - 1
-            if last_idx == logicalIndex and last_idx > 0:
-                last_idx -= 1
-            final_w = self.columnWidth(last_idx) + remainder
-            self.setColumnWidth(last_idx, final_w)
-            self._proportions[last_idx] = final_w / w
-
-        self._is_resizing = False
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._column_controller.resize_to_viewport()
+        self._column_controller.schedule_resize_to_viewport()
 
     def _get_color(self, role):
         app = QApplication.instance()

@@ -54,6 +54,31 @@ def main():
         app.processEvents()
         assert window.terminal_panel.cwd == project
 
+    def assert_columns_fill(view):
+        count = view.columnCount()
+        viewport_width = view.viewport().width()
+        total_width = sum(view.columnWidth(index) for index in range(count))
+        min_total = 44 * count
+        if viewport_width > min_total:
+            assert abs(total_width - viewport_width) <= count + 2, (total_width, viewport_width)
+        else:
+            assert total_width >= min_total
+
+    assert window.activate_debug_widget(window.tbl_breakpoints.parentWidget())
+    app.processEvents()
+    window.tbl_breakpoints._column_controller.resize_to_viewport()
+    assert_columns_fill(window.tbl_breakpoints)
+    window.tbl_breakpoints.setColumnWidth(1, 260)
+    assert wait_for(lambda: window.tbl_breakpoints.columnWidth(1) >= 220, 1.0)
+    assert_columns_fill(window.tbl_breakpoints)
+
+    window.tree_watch.resize(520, 220)
+    app.processEvents()
+    assert_columns_fill(window.tree_watch)
+    window.tree_watch.setColumnWidth(0, 240)
+    assert wait_for(lambda: window.tree_watch.columnWidth(0) >= 200, 1.0)
+    assert_columns_fill(window.tree_watch)
+
     window.terminal_panel.clear_terminal()
     app.processEvents()
     window.terminal_panel._insert_text("abc")
@@ -108,11 +133,67 @@ def main():
     window.terminal_panel._insert_text("float")
     app.processEvents()
     assert window.terminal_panel._input_buffer == "float"
-    terminal_dialog.close()
+    terminal_dialog.dock_back()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
     assert len(window.debug_floating_dialogs) == 0
     assert window.activate_debug_widget(window.terminal_panel)
+
+    window.activate_debug_widget(window.terminal_panel)
+    app.processEvents()
+    window.float_current_debug_tab()
+    app.processEvents()
+    terminal_dialog = window.debug_floating_dialogs[-1]
+    terminal_dialog.close()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    assert len(window.debug_floating_dialogs) == 0
+    assert any(tab.get("widget") is window.terminal_panel for tab in window.closed_debug_tabs)
+    window.restore_debug_tab()
+    app.processEvents()
+    assert window.activate_debug_widget(window.terminal_panel)
+
+    for pane in window.debug_panes:
+        for index in range(pane.count()):
+            if pane.tabText(index) == "Breakpoints":
+                pane.setCurrentIndex(index)
+                window._set_active_debug_pane(pane)
+                break
+    app.processEvents()
+    window.float_current_debug_tab()
+    app.processEvents()
+    breakpoint_dialog = window.debug_floating_dialogs[-1]
+    header = breakpoint_dialog.layout().itemAt(0).widget()
+    content = breakpoint_dialog.layout().itemAt(1).widget()
+    assert header.objectName() == "FloatingWindowHeader"
+    assert header.geometry().y() == 0 and 24 <= header.height() <= 40
+    assert content.isVisible() and content.height() > 100
+    breakpoint_dialog.dock_back()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    assert len(window.debug_floating_dialogs) == 0
+    assert window.activate_debug_widget(window.tbl_breakpoints.parentWidget())
+
+    window._dock_tool_window_to_area("watch", "bottom")
+    app.processEvents()
+    assert window.tool_windows["watch"]["area"] == "bottom"
+    assert window.activate_debug_widget(window.watch_tool_frame)
+    window.float_current_debug_tab()
+    app.processEvents()
+    watch_record = window.tool_windows["watch"]
+    assert watch_record["area"] == "floating"
+    assert watch_record["dialog"] is not None and watch_record["dialog"].isVisible()
+    assert watch_record["frame"].parentWidget() is watch_record["dialog"]
+    watch_record["dialog"].close()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    assert window.tool_windows["watch"]["area"] == "hidden"
+    window.show_tool_window("watch")
+    app.processEvents()
+    assert window.tool_windows["watch"]["area"] == "bottom"
+    assert window.activate_debug_widget(window.watch_tool_frame)
+    window._dock_tool_window_to_area("watch", "right")
+    app.processEvents()
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         source_path = os.path.join(tmp_dir, "floating_editor.c")
@@ -132,16 +213,40 @@ def main():
         editor.setFocus()
         app.processEvents()
         assert window.active_code_editor() is editor
+        found = editor.document().find("main")
+        assert not found.isNull()
+        editor.setTextCursor(found)
+        editor.centerCursor()
+        app.processEvents()
+        inside_word = found
+        inside_word.setPosition(found.selectionStart() + 1)
+        hover_pos = editor.cursorRect(inside_word).center()
+        editor.update_jump_hover(hover_pos, Qt.KeyboardModifier.ControlModifier)
+        app.processEvents()
+        assert editor._jump_hover_range is not None
+        assert editor.viewport().cursor().shape() == Qt.CursorShape.PointingHandCursor
+        editor.clear_jump_hover()
+        app.processEvents()
+        assert editor._jump_hover_range is None
         editor.appendPlainText("int floating_smoke = 1;")
         assert editor.document().isModified()
         window.save_current_file()
         with open(source_path, "r", encoding="utf-8") as handle:
             assert "floating_smoke" in handle.read()
-        editor_dialog.close()
+        editor_dialog.dock_back()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.processEvents()
         assert len(window.editor_floating_dialogs) == 0
         assert window.find_editor_pane(editor) is not None
+        source_pane = window.find_editor_pane(editor)
+        window.move_editor_tab_to_zone(source_pane, editor, "floating")
+        app.processEvents()
+        editor_dialog = window.editor_floating_dialogs[-1]
+        editor_dialog.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+        assert len(window.editor_floating_dialogs) == 0
+        assert editor not in window.tab_files
 
     if os.name == "nt":
         window.terminal_panel.clear_terminal()

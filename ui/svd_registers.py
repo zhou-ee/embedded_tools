@@ -3,11 +3,11 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont, QFontDatabase, QBrush, QColor
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QTreeWidget, QTreeWidgetItem,
-    QLabel, QPushButton, QLineEdit, QFrame, QAbstractItemView, QHeaderView,
+    QLabel, QPushButton, QLineEdit, QFrame, QAbstractItemView,
     QTableWidgetItem, QMenu
 )
 
-from ui.components import AutoTableWidget
+from ui.components import AutoTableWidget, ProportionalColumnController
 
 
 def create_code_font(point_size=10):
@@ -97,9 +97,11 @@ class SvdRegisterPanel(QWidget):
         self.tree.itemCollapsed.connect(self._on_tree_visibility_changed)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
-        header = self.tree.header()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setStretchLastSection(False)
+        self._tree_columns = ProportionalColumnController(
+            self.tree,
+            [0.40, 0.24, 0.18, 0.18],
+            min_width=64,
+        )
         self.tree.setFont(create_code_font(10))
         tree_layout.addWidget(self.tree)
         self.splitter.addWidget(tree_host)

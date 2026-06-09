@@ -530,6 +530,8 @@ class CodeEditor(QPlainTextEdit):
         self.execution_line = 0
         self.search_ranges = []
         self.current_search_range = None
+        self._jump_hover_range = None
+        self._last_mouse_pos = QPoint()
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.setMouseTracking(True)
         self.line_number_area.setMouseTracking(True)
@@ -637,6 +639,7 @@ class CodeEditor(QPlainTextEdit):
                 "search_match": QColor("#3b4048"),
                 "search_current": QColor("#528bff"),
                 "search_current_text": QColor("#ffffff"),
+                "jump_link": QColor("#61afef"),
             }
         return {
             "current_line": QColor("#f0f2f5"),
@@ -653,6 +656,7 @@ class CodeEditor(QPlainTextEdit):
             "search_match": QColor("#fff0b3"),
             "search_current": QColor("#4078f2"),
             "search_current_text": QColor("#ffffff"),
+            "jump_link": QColor("#2563eb"),
         }
 
     def breakpoint_gutter_width(self):
@@ -696,6 +700,12 @@ class CodeEditor(QPlainTextEdit):
                 return
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event):
+        self._last_mouse_pos = event.position().toPoint()
+        modifiers = event.modifiers() | QApplication.keyboardModifiers()
+        self.update_jump_hover(self._last_mouse_pos, modifiers)
+        super().mouseMoveEvent(event)
+
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_F12:
             word = self.word_under_cursor()
@@ -703,7 +713,22 @@ class CodeEditor(QPlainTextEdit):
                 self.sig_jump_requested.emit(self, word)
                 event.accept()
                 return
+        if event.key() in {Qt.Key.Key_Control, Qt.Key.Key_Meta}:
+            self.update_jump_hover(self._last_mouse_pos, event.modifiers() | QApplication.keyboardModifiers())
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        super().keyReleaseEvent(event)
+        if event.key() in {Qt.Key.Key_Control, Qt.Key.Key_Meta}:
+            self.update_jump_hover(self._last_mouse_pos, QApplication.keyboardModifiers())
+
+    def leaveEvent(self, event):
+        self.clear_jump_hover()
+        super().leaveEvent(event)
+
+    def focusOutEvent(self, event):
+        self.clear_jump_hover()
+        super().focusOutEvent(event)
 
     def wheelEvent(self, event):
         modifiers = event.modifiers() | QApplication.keyboardModifiers()
@@ -727,6 +752,40 @@ class CodeEditor(QPlainTextEdit):
         cursor = self.cursorForPosition(pos)
         cursor.select(QTextCursor.SelectionType.WordUnderCursor)
         return cursor.selectedText().strip()
+
+    def jump_word_at_position(self, pos):
+        if not self.viewport().rect().contains(pos):
+            return None, ""
+        cursor = self.cursorForPosition(pos)
+        cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        word = cursor.selectedText().strip()
+        if not re.match(r"^[A-Za-z_~][A-Za-z0-9_:~]*$", word or ""):
+            return None, ""
+        return cursor, word
+
+    def update_jump_hover(self, pos, modifiers):
+        if not (modifiers & Qt.KeyboardModifier.ControlModifier):
+            self.clear_jump_hover()
+            return
+        cursor, word = self.jump_word_at_position(pos)
+        if cursor is None or not word:
+            self.clear_jump_hover()
+            return
+        next_range = (cursor.selectionStart(), cursor.selectionEnd() - cursor.selectionStart())
+        if self._jump_hover_range == next_range:
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+            return
+        self._jump_hover_range = next_range
+        self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        self.highlight_current_line()
+
+    def clear_jump_hover(self):
+        if self._jump_hover_range is None:
+            self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+            return
+        self._jump_hover_range = None
+        self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+        self.highlight_current_line()
 
     def word_under_cursor(self):
         cursor = self.textCursor()
@@ -800,6 +859,19 @@ class CodeEditor(QPlainTextEdit):
             cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
             selection.cursor = cursor
             selections.append(selection)
+
+        if self._jump_hover_range:
+            start, length = self._jump_hover_range
+            if length > 0:
+                selection = QTextEdit.ExtraSelection()
+                selection.format.setForeground(colors["jump_link"])
+                selection.format.setUnderlineColor(colors["jump_link"])
+                selection.format.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SingleUnderline)
+                cursor = self.textCursor()
+                cursor.setPosition(start)
+                cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+                selection.cursor = cursor
+                selections.append(selection)
 
         self.setExtraSelections(selections)
 
@@ -1076,6 +1148,7 @@ class FloatingDebugDialog(QDialog):
         self.title = title
         self.previous_pane = previous_pane
         self._restoring = False
+        self._shortcuts = []
 
         self.setWindowTitle(title)
         self.setWindowModality(Qt.WindowModality.NonModal)
@@ -1087,7 +1160,52 @@ class FloatingDebugDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(widget)
+        header = QFrame()
+        header.setObjectName("FloatingWindowHeader")
+        header.setFixedHeight(32)
+        header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(8, 4, 6, 4)
+        header_layout.setSpacing(6)
+        lbl_title = QLabel(title)
+        lbl_title.setObjectName("FloatingWindowTitle")
+        header_layout.addWidget(lbl_title, 1)
+        self.btn_dock = owner._make_icon_button(
+            "", "Dock back",
+            self.dock_back,
+            size=24,
+            icon_kind="restore",
+        )
+        header_layout.addWidget(self.btn_dock)
+        self.btn_close = owner._make_icon_button(
+            "", "Close view",
+            self.close,
+            object_name="IconToolButtonWarn",
+            size=24,
+            icon_kind="close",
+            warn=True,
+        )
+        header_layout.addWidget(self.btn_close)
+        layout.addWidget(header)
+        layout.addWidget(widget, 1)
+        widget.show()
+        self._install_shortcuts()
+
+    def _add_shortcut(self, sequence, callback):
+        shortcut = QShortcut(QKeySequence(sequence), self)
+        shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        shortcut.activated.connect(callback)
+        self._shortcuts.append(shortcut)
+
+    def _install_shortcuts(self):
+        self._add_shortcut("F5", self.owner.continue_run)
+        self._add_shortcut("F10", self.owner.step_over)
+        self._add_shortcut("F11", self.owner.step_into)
+        self._add_shortcut("Shift+F11", self.owner.step_out)
+
+    def dock_back(self):
+        if self.owner and not getattr(self.owner, "_closing", False):
+            self.owner.restore_floating_debug_widget(self)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1100,7 +1218,7 @@ class FloatingDebugDialog(QDialog):
 
     def closeEvent(self, event):
         if not self._restoring and self.owner and not getattr(self.owner, "_closing", False):
-            self.owner.restore_floating_debug_widget(self)
+            self.owner.close_floating_debug_dialog(self)
         event.accept()
 
 
@@ -1124,7 +1242,35 @@ class FloatingEditorDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(editor)
+        header = QFrame()
+        header.setObjectName("FloatingWindowHeader")
+        header.setFixedHeight(32)
+        header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(8, 4, 6, 4)
+        header_layout.setSpacing(6)
+        self.lbl_title = QLabel(title)
+        self.lbl_title.setObjectName("FloatingWindowTitle")
+        header_layout.addWidget(self.lbl_title, 1)
+        self.btn_dock = owner._make_icon_button(
+            "", "Dock back",
+            self.dock_back,
+            size=24,
+            icon_kind="restore",
+        )
+        header_layout.addWidget(self.btn_dock)
+        self.btn_close = owner._make_icon_button(
+            "", "Close file",
+            self.close,
+            object_name="IconToolButtonWarn",
+            size=24,
+            icon_kind="close",
+            warn=True,
+        )
+        header_layout.addWidget(self.btn_close)
+        layout.addWidget(header)
+        layout.addWidget(editor, 1)
+        editor.show()
         self._install_shortcuts()
 
     def _add_shortcut(self, sequence, callback):
@@ -1137,6 +1283,10 @@ class FloatingEditorDialog(QDialog):
         self._add_shortcut("Ctrl+S", self.owner.save_current_file)
         self._add_shortcut("Ctrl+F", lambda: self.owner.show_find_bar(replace_mode=False))
         self._add_shortcut("Ctrl+R", lambda: self.owner.show_find_bar(replace_mode=True))
+        self._add_shortcut("F5", self.owner.continue_run)
+        self._add_shortcut("F10", self.owner.step_over)
+        self._add_shortcut("F11", self.owner.step_into)
+        self._add_shortcut("Shift+F11", self.owner.step_out)
         self._add_shortcut("Ctrl+0", self.owner.reset_editor_zoom)
         self._add_shortcut("Ctrl+-", lambda: self.owner.zoom_editors(-1))
         for sequence in ("Ctrl+=", "Ctrl++"):
@@ -1145,6 +1295,10 @@ class FloatingEditorDialog(QDialog):
             self._add_shortcut(sequence, self.owner.navigate_back)
         for sequence in ("Alt+Right", "Ctrl+Alt+Right"):
             self._add_shortcut(sequence, self.owner.navigate_forward)
+
+    def dock_back(self):
+        if self.owner and not getattr(self.owner, "_closing", False):
+            self.owner.restore_floating_editor_widget(self)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1155,7 +1309,9 @@ class FloatingEditorDialog(QDialog):
 
     def closeEvent(self, event):
         if not self._restoring and self.owner and not getattr(self.owner, "_closing", False):
-            self.owner.restore_floating_editor_widget(self)
+            if not self.owner.close_floating_editor_dialog(self):
+                event.ignore()
+                return
         event.accept()
 
 
@@ -1168,6 +1324,7 @@ class FloatingToolDialog(QDialog):
         self.title = title
         self.previous_area = previous_area
         self._restoring = False
+        self._shortcuts = []
 
         self.setWindowTitle(title)
         self.setWindowModality(Qt.WindowModality.NonModal)
@@ -1180,6 +1337,20 @@ class FloatingToolDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(frame)
+        frame.show()
+        self._install_shortcuts()
+
+    def _add_shortcut(self, sequence, callback):
+        shortcut = QShortcut(QKeySequence(sequence), self)
+        shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        shortcut.activated.connect(callback)
+        self._shortcuts.append(shortcut)
+
+    def _install_shortcuts(self):
+        self._add_shortcut("F5", self.owner.continue_run)
+        self._add_shortcut("F10", self.owner.step_over)
+        self._add_shortcut("F11", self.owner.step_into)
+        self._add_shortcut("Shift+F11", self.owner.step_out)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1189,7 +1360,7 @@ class FloatingToolDialog(QDialog):
 
     def closeEvent(self, event):
         if not self._restoring and self.owner and not getattr(self.owner, "_closing", False):
-            self.owner.restore_floating_tool_window(self)
+            self.owner.close_floating_tool_window(self)
         event.accept()
 
 
@@ -1239,7 +1410,7 @@ class ToolWindowFrame(QWidget):
 
         self.btn_float = owner._make_icon_button(
             "", "Pop out tool window",
-            lambda checked=False, tid=tool_id: owner.move_tool_window_to_zone(tid, "floating"),
+            lambda checked=False, tid=tool_id: owner.toggle_tool_window_float(tid),
             size=22,
             icon_kind="float",
         )
@@ -1257,6 +1428,7 @@ class ToolWindowFrame(QWidget):
 
         layout.addWidget(self.header)
         layout.addWidget(content, 1)
+        self.setFocusProxy(content)
 
     def refresh_icon(self):
         record = self.owner.tool_windows.get(self.tool_id, {}) if self.owner else {}
@@ -1267,6 +1439,13 @@ class ToolWindowFrame(QWidget):
         if not icon.isNull():
             self.icon_label.setText("")
             self.icon_label.setPixmap(icon.pixmap(QSize(15, 15)))
+
+    def refresh_window_actions(self):
+        record = self.owner.tool_windows.get(self.tool_id, {}) if self.owner else {}
+        is_floating = record.get("area") == "floating"
+        self.btn_float.setToolTip("Dock back" if is_floating else "Pop out tool window")
+        self.btn_float.setProperty("iconKind", "restore" if is_floating else "float")
+        self.owner._apply_button_icon(self.btn_float)
 
 
 class DebugDropOverlay(QWidget):
@@ -1405,7 +1584,6 @@ class DebuggerWindow(QMainWindow):
             app.installEventFilter(self)
         
         # 快捷键支持
-        shortcut_save = QShortcut(QKeySequence("Ctrl+S"), self)
         shortcut_save = QShortcut(QKeySequence("Ctrl+S"), self)
         shortcut_save.activated.connect(self.save_current_file)
         shortcut_build = QShortcut(QKeySequence("Ctrl+B"), self)
@@ -2377,7 +2555,46 @@ class DebuggerWindow(QMainWindow):
         editor.setParent(None)
         title = self.editor_tab_title(editor)
         self.add_editor_tab(editor, title, target)
+        dialog.hide()
         dialog.deleteLater()
+
+    def close_floating_editor_dialog(self, dialog):
+        editor = getattr(dialog, "editor", None)
+        if editor is None:
+            return True
+        if editor.document().isModified():
+            title = self.editor_tab_title(editor, modified=False)
+            reply = QMessageBox.question(
+                dialog,
+                "Save Changes?",
+                f"Save changes to {title} before closing?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                if not self.save_editor(editor):
+                    return False
+            elif reply == QMessageBox.StandardButton.Cancel:
+                return False
+        if dialog in self.editor_floating_dialogs:
+            self.editor_floating_dialogs.remove(dialog)
+        dialog._restoring = True
+        dialog.editor = None
+        if dialog.layout():
+            dialog.layout().removeWidget(editor)
+        if editor in self.tab_files:
+            del self.tab_files[editor]
+        if self.last_active_editor is editor:
+            self.last_active_editor = None
+        editor.setParent(None)
+        editor.deleteLater()
+        dialog.hide()
+        dialog.deleteLater()
+        return True
+
+    def _refresh_floating_editor_title(self, dialog, title):
+        if hasattr(dialog, "lbl_title"):
+            dialog.lbl_title.setText(title)
+        dialog.setWindowTitle(title)
 
     def move_editor_tab_to_zone(self, source_pane, editor, zone, target_pane=None, global_pos=None):
         if source_pane not in self.editor_panes or editor is None:
@@ -2499,6 +2716,15 @@ class DebuggerWindow(QMainWindow):
         target = target if target in self.debug_panes else self.current_debug_pane()
         if target is not None and not tab["icon"].isNull():
             target.setTabIcon(index, tab["icon"])
+        tool_id = self._tool_window_id_for_frame(tab.get("widget"))
+        if tool_id and tool_id in self.tool_windows:
+            record = self.tool_windows[tool_id]
+            record["area"] = "bottom"
+            record["last_area"] = "bottom"
+            record["tab_widget"] = None
+            record["debug_pane"] = target
+            record["dialog"] = None
+            self.update_activity_buttons()
         return target, index
 
     def _float_debug_tab_record(self, tab, previous_pane=None):
@@ -2552,6 +2778,10 @@ class DebuggerWindow(QMainWindow):
             return
         target_pane = target_pane if target_pane in self.debug_panes else source_pane
         zone = zone if zone in {"left", "right", "top", "bottom", "center", "floating"} else "center"
+        tool_id = self._tool_window_id_for_frame(widget)
+        if tool_id:
+            self.move_tool_window_to_zone(tool_id, zone, global_pos)
+            return
 
         if zone == "center" and target_pane is source_pane:
             index = source_pane.indexOf(widget)
@@ -2675,6 +2905,11 @@ class DebuggerWindow(QMainWindow):
         pane = self.current_debug_pane()
         if pane is None or pane.count() <= 0:
             return
+        widget = pane.currentWidget()
+        tool_id = self._tool_window_id_for_frame(widget)
+        if tool_id:
+            self._dock_tool_window_to_area(tool_id, "floating")
+            return
         tab = self._take_debug_tab(pane, pane.currentIndex())
         if not tab:
             return
@@ -2697,7 +2932,30 @@ class DebuggerWindow(QMainWindow):
             dialog.layout().removeWidget(widget)
         widget.setParent(None)
         self.add_debug_tab(widget, dialog.title, target)
+        dialog.hide()
         dialog.deleteLater()
+
+    def close_floating_debug_dialog(self, dialog):
+        widget = getattr(dialog, "widget", None)
+        if widget is None:
+            return
+        if dialog in self.debug_floating_dialogs:
+            self.debug_floating_dialogs.remove(dialog)
+        dialog._restoring = True
+        dialog.widget = None
+        if dialog.layout():
+            dialog.layout().removeWidget(widget)
+        widget.setParent(None)
+        self.closed_debug_tabs.append({
+            "widget": widget,
+            "title": dialog.title,
+            "tooltip": "",
+            "icon": QIcon(),
+            "source_pane": dialog.previous_pane,
+        })
+        dialog.hide()
+        dialog.deleteLater()
+        self.statusBar().showMessage(f"Closed debug view: {dialog.title}", 2000)
 
     def activate_debug_widget(self, widget):
         for pane in list(self.debug_panes):
@@ -3057,6 +3315,18 @@ class DebuggerWindow(QMainWindow):
         dialog.show()
         self.update_activity_buttons()
 
+    def toggle_tool_window_float(self, tool_id):
+        record = self.tool_windows.get(tool_id)
+        if not record:
+            return
+        if record.get("area") == "floating":
+            target_area = record.get("last_area") or record.get("default_area") or "right"
+            if target_area == "floating":
+                target_area = record.get("default_area") or "right"
+            self._dock_tool_window_to_area(tool_id, target_area)
+        else:
+            self._dock_tool_window_to_area(tool_id, "floating")
+
     def _dock_tool_window_to_area(self, tool_id, area, skip_remove=False, activate=True):
         area = area if area in {"left", "right", "bottom", "top", "center", "debug", "floating"} else "floating"
         if area in {"left", "right"}:
@@ -3098,7 +3368,29 @@ class DebuggerWindow(QMainWindow):
         if target_area == "floating":
             target_area = record.get("default_area", "right")
         self._dock_tool_window_to_area(tool_id, target_area, skip_remove=True)
+        dialog.hide()
         dialog.deleteLater()
+
+    def close_floating_tool_window(self, dialog):
+        tool_id = getattr(dialog, "tool_id", None)
+        record = self.tool_windows.get(tool_id)
+        frame = getattr(dialog, "frame", None)
+        if not record or frame is None:
+            return
+        if dialog in self.tool_floating_dialogs:
+            self.tool_floating_dialogs.remove(dialog)
+        dialog._restoring = True
+        dialog.frame = None
+        if dialog.layout():
+            dialog.layout().removeWidget(frame)
+        frame.setParent(None)
+        record["area"] = "hidden"
+        record["tab_widget"] = None
+        record["debug_pane"] = None
+        record["dialog"] = None
+        dialog.hide()
+        dialog.deleteLater()
+        self.update_activity_buttons()
 
     def show_tool_window(self, tool_id):
         record = self.tool_windows.get(tool_id)
@@ -3213,6 +3505,10 @@ class DebuggerWindow(QMainWindow):
             self.btn_activity_svd.setChecked(self.is_tool_window_active("svd"))
         if hasattr(self, "btn_activity_debug") and hasattr(self, "debug_panel"):
             self.btn_activity_debug.setChecked(self.debug_panel.isVisible())
+        for record in getattr(self, "tool_windows", {}).values():
+            frame = record.get("frame")
+            if hasattr(frame, "refresh_window_actions"):
+                frame.refresh_window_actions()
 
     def show_left_tool_window(self, tab_index=0):
         tool_ids = ["project", "symbols"]
@@ -3994,7 +4290,7 @@ class DebuggerWindow(QMainWindow):
             return
         for dialog in list(self.editor_floating_dialogs):
             if getattr(dialog, "editor", None) is editor:
-                dialog.setWindowTitle(self.editor_tab_title(editor, bool(modified)).lstrip("*"))
+                self._refresh_floating_editor_title(dialog, self.editor_tab_title(editor, bool(modified)).lstrip("*"))
                 return
 
     def on_editor_changed(self, editor):
@@ -4050,7 +4346,7 @@ class DebuggerWindow(QMainWindow):
                     pane.setTabText(index, self.editor_tab_title(editor, modified=False))
             for dialog in list(self.editor_floating_dialogs):
                 if getattr(dialog, "editor", None) is editor:
-                    dialog.setWindowTitle(self.editor_tab_title(editor, modified=False))
+                    self._refresh_floating_editor_title(dialog, self.editor_tab_title(editor, modified=False))
             self.append_log(f"<span style='color:#98c379'>[Saved] {os.path.basename(path)}</span><br>")
             return True
         except Exception as e:
