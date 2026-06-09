@@ -57,6 +57,9 @@ class MonitorProcess(multiprocessing.Process):
         self._elf_path = str(backend_config.get("elf_path", "") or "")
 
         self._targets = []
+        self._watch_blocks_all = []
+        self._watch_blocks_auto = []
+        self._watch_blocks_dirty = True
         self._scope_targets = []
         self._scope_blocks = []
         self._scope_freq = 50.0
@@ -169,6 +172,34 @@ class MonitorProcess(multiprocessing.Process):
             min_size=4,
             default_size=4,
         )
+
+    def _invalidate_watch_blocks(self):
+        self._watch_blocks_dirty = True
+
+    def _update_watch_blocks(self, watch_interval):
+        auto_targets = [
+            sym for sym in self._targets
+            if bool(getattr(sym, "auto_refresh", False))
+        ]
+        freq = 1.0 / max(0.001, float(watch_interval or 0.2))
+        self._watch_blocks_all = self._build_memory_blocks(
+            self._targets,
+            freq,
+            min_size=1,
+            default_size=4,
+        )
+        self._watch_blocks_auto = self._build_memory_blocks(
+            auto_targets,
+            freq,
+            min_size=1,
+            default_size=4,
+        )
+        self._watch_blocks_dirty = False
+
+    def _watch_blocks_for_state(self, is_halted, watch_interval):
+        if self._watch_blocks_dirty:
+            self._update_watch_blocks(watch_interval)
+        return self._watch_blocks_all if is_halted else self._watch_blocks_auto
 
     def _main_loop(self):
         self.backend = create_backend(self.backend_config)
@@ -289,20 +320,7 @@ class MonitorProcess(multiprocessing.Process):
                         self._service_breakpoint_state()
                         is_halted = self.backend.is_halted()
 
-                    if is_halted:
-                        targets_to_read = list(self._targets)
-                    else:
-                        targets_to_read = [
-                            sym for sym in self._targets
-                            if bool(getattr(sym, "auto_refresh", False))
-                        ]
-
-                    watch_blocks = self._build_memory_blocks(
-                        targets_to_read,
-                        1.0 / watch_interval,
-                        min_size=1,
-                        default_size=4,
-                    )
+                    watch_blocks = self._watch_blocks_for_state(is_halted, watch_interval)
                     for block in watch_blocks:
                         try:
                             read_size = block['end'] - block['start']
@@ -397,7 +415,8 @@ class MonitorProcess(multiprocessing.Process):
                 except Exception as e:
                     self.result_queue.put(('ERROR', f"Write Error: {e}"))
         elif cmd == CMD_UPDATE_TARGETS:
-            self._targets = payload
+            self._targets = payload or []
+            self._invalidate_watch_blocks()
         elif cmd == CMD_RESET:
             if self.backend and self.backend.is_connected():
                 try:

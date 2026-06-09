@@ -112,19 +112,26 @@ class GlobalSearchDialog(QDialog):
         self.populate_results()
 
     def populate_results(self):
-        self.tbl_results.setRowCount(len(self.results))
-        for row, result in enumerate(self.results):
-            file_item = QTableWidgetItem(result.get("rel_path", result.get("path", "")))
-            file_item.setData(Qt.ItemDataRole.UserRole, result)
-            line_item = QTableWidgetItem(str(result.get("line", "")))
-            preview_item = QTableWidgetItem(result.get("preview", ""))
-            for item in (file_item, line_item, preview_item):
-                item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-            self.tbl_results.setItem(row, 0, file_item)
-            self.tbl_results.setItem(row, 1, line_item)
-            self.tbl_results.setItem(row, 2, preview_item)
-        if self.results:
-            self.tbl_results.selectRow(0)
+        self.tbl_results.setUpdatesEnabled(False)
+        self.tbl_results.blockSignals(True)
+        try:
+            self.tbl_results.setRowCount(len(self.results))
+            for row, result in enumerate(self.results):
+                file_item = QTableWidgetItem(result.get("rel_path", result.get("path", "")))
+                file_item.setData(Qt.ItemDataRole.UserRole, result)
+                line_item = QTableWidgetItem(str(result.get("line", "")))
+                preview_item = QTableWidgetItem(result.get("preview", ""))
+                for item in (file_item, line_item, preview_item):
+                    item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                self.tbl_results.setItem(row, 0, file_item)
+                self.tbl_results.setItem(row, 1, line_item)
+                self.tbl_results.setItem(row, 2, preview_item)
+            if self.results:
+                self.tbl_results.selectRow(0)
+        finally:
+            self.tbl_results.blockSignals(False)
+            self.tbl_results.setUpdatesEnabled(True)
+            self.tbl_results.viewport().update()
 
         files = {item.get("path") for item in self.results}
         truncated = " (limited)" if len(self.results) >= self.owner.search_result_limit else ""

@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import multiprocessing
+from bisect import bisect_right
 from queue import Empty
 from PyQt6.QtWidgets import (
     QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
@@ -35,6 +36,95 @@ from ui.pyocd_targets import PyOCDTargetDialog
 from ui.search_dialog import GlobalSearchDialog
 from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor, create_code_font
 
+
+SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024
+SEARCH_BINARY_EXTENSIONS = {
+    ".elf", ".axf", ".bin", ".o", ".obj", ".a", ".lib", ".dll",
+    ".exe", ".pyc", ".pyd", ".png", ".jpg", ".jpeg", ".gif",
+    ".bmp", ".ico", ".zip", ".7z", ".rar", ".pdf",
+}
+
+
+def _literal_matches_in_text(text, query, case_sensitive=False, limit=None):
+    if not text or not query:
+        return []
+    haystack = text if case_sensitive else text.lower()
+    needle = query if case_sensitive else query.lower()
+    if not needle:
+        return []
+
+    matches = []
+    start = 0
+    step = max(1, len(needle))
+    while True:
+        pos = haystack.find(needle, start)
+        if pos < 0:
+            break
+        matches.append((pos, len(query)))
+        if limit is not None and len(matches) >= limit:
+            break
+        start = pos + step
+    return matches
+
+
+def _line_starts_for_text(text):
+    starts = [0]
+    index = text.find("\n")
+    while index >= 0:
+        starts.append(index + 1)
+        index = text.find("\n", index + 1)
+    return starts
+
+
+def _search_text_payload(path, rel_path, text, query, case_sensitive=False, limit=None):
+    matches = _literal_matches_in_text(text, query, case_sensitive, limit)
+    if not matches:
+        return []
+
+    starts = _line_starts_for_text(text)
+    results = []
+    for start, length in matches:
+        line_index = max(0, bisect_right(starts, start) - 1)
+        line_start = starts[line_index]
+        line_end = starts[line_index + 1] - 1 if line_index + 1 < len(starts) else len(text)
+        preview = text[line_start:line_end].strip()
+        if len(preview) > 240:
+            preview = preview[:237] + "..."
+        results.append({
+            "path": path,
+            "rel_path": rel_path,
+            "line": line_index + 1,
+            "column": start - line_start,
+            "length": length,
+            "preview": preview,
+        })
+    return results
+
+
+def _read_search_text_from_disk(path):
+    try:
+        if os.path.getsize(path) > SEARCH_MAX_FILE_BYTES:
+            return None
+        with open(path, "rb") as handle:
+            raw = handle.read(SEARCH_MAX_FILE_BYTES + 1)
+        if len(raw) > SEARCH_MAX_FILE_BYTES or b"\0" in raw[:2048]:
+            return None
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return raw.decode("gbk", errors="ignore")
+    except Exception:
+        return None
+
+
+def _search_disk_file(task):
+    path, rel_path, query, case_sensitive, limit = task
+    text = _read_search_text_from_disk(path)
+    if text is None:
+        return []
+    return _search_text_payload(path, rel_path, text, query, case_sensitive, limit)
+
+
 class EditorManagementMixin:
     # ----------------- 界面控制与逻辑切换 -----------------
     def on_backend_changed(self, text):
@@ -50,6 +140,8 @@ class EditorManagementMixin:
             self.project_dir = folder
             self.elf_parser = None
             self.current_firmware_path = None
+            self._source_resolve_cache = {}
+            self._symbol_filter_cache = []
             self.svd_file_path = ""
             self.svd_parser = None
             if hasattr(self, "svd_panel"):
@@ -306,25 +398,7 @@ class EditorManagementMixin:
                 editor.clear_search_ranges()
 
     def _literal_matches(self, text, query, case_sensitive=False, limit=None):
-        if not text or not query:
-            return []
-        haystack = text if case_sensitive else text.lower()
-        needle = query if case_sensitive else query.lower()
-        if not needle:
-            return []
-
-        matches = []
-        start = 0
-        step = max(1, len(needle))
-        while True:
-            pos = haystack.find(needle, start)
-            if pos < 0:
-                break
-            matches.append((pos, len(query)))
-            if limit is not None and len(matches) >= limit:
-                break
-            start = pos + step
-        return matches
+        return _literal_matches_in_text(text, query, case_sensitive, limit)
 
     def _find_index_at_or_after_cursor(self, editor, matches):
         if not matches:
@@ -474,14 +548,10 @@ class EditorManagementMixin:
 
     def _search_skip_file(self, path):
         ext = os.path.splitext(path)[1].lower()
-        if ext in {
-            ".elf", ".axf", ".bin", ".o", ".obj", ".a", ".lib", ".dll",
-            ".exe", ".pyc", ".pyd", ".png", ".jpg", ".jpeg", ".gif",
-            ".bmp", ".ico", ".zip", ".7z", ".rar", ".pdf",
-        }:
+        if ext in SEARCH_BINARY_EXTENSIONS:
             return True
         try:
-            if os.path.getsize(path) > 2 * 1024 * 1024:
+            if os.path.getsize(path) > SEARCH_MAX_FILE_BYTES:
                 return True
             with open(path, "rb") as f:
                 return b"\0" in f.read(2048)
@@ -520,45 +590,105 @@ class EditorManagementMixin:
         except Exception:
             return None
 
+    def _search_worker_count(self):
+        cpu_count = os.cpu_count() or 2
+        return max(2, min(16, cpu_count * 2))
+
+    def _search_rel_path(self, path):
+        try:
+            return os.path.relpath(path, self.project_dir)
+        except ValueError:
+            return path
+
+    def _open_editor_texts_for_search(self):
+        texts = {}
+        for editor, path in list(self.tab_files.items()):
+            if not path or not hasattr(editor, "toPlainText"):
+                continue
+            texts[self._norm_source_path(path)] = editor.toPlainText()
+        return texts
+
+    def _append_search_results(self, results, file_results):
+        if not file_results:
+            return
+        remaining = self.search_result_limit - len(results)
+        if remaining > 0:
+            results.extend(file_results[:remaining])
+
     def search_project_text(self, query, case_sensitive=False):
         results = []
         if not self.project_dir or not query:
             return results
 
-        scanned = 0
+        open_texts = self._open_editor_texts_for_search()
+        disk_tasks = []
         for path in self.iter_project_search_files():
-            scanned += 1
-            text = self.read_project_text(path)
-            if text is None:
-                continue
-            remaining = self.search_result_limit - len(results)
-            if remaining <= 0:
-                break
-            for start, length in self._literal_matches(text, query, case_sensitive, limit=remaining):
-                line_start = text.rfind("\n", 0, start) + 1
-                line_end = text.find("\n", start)
-                if line_end < 0:
-                    line_end = len(text)
-                preview = text[line_start:line_end].strip()
-                if len(preview) > 240:
-                    preview = preview[:237] + "..."
-                try:
-                    rel_path = os.path.relpath(path, self.project_dir)
-                except ValueError:
-                    rel_path = path
-                results.append({
-                    "path": path,
-                    "rel_path": rel_path,
-                    "line": text.count("\n", 0, start) + 1,
-                    "column": start - line_start,
-                    "length": length,
-                    "preview": preview,
-                })
-                if len(results) >= self.search_result_limit:
-                    break
-            if scanned % 200 == 0:
+            rel_path = self._search_rel_path(path)
+            text = open_texts.get(self._norm_source_path(path))
+            if text is not None:
+                self._append_search_results(
+                    results,
+                    _search_text_payload(
+                        path, rel_path, text, query, case_sensitive,
+                        self.search_result_limit - len(results)
+                    )
+                )
                 QApplication.processEvents()
-        return results
+            else:
+                disk_tasks.append((path, rel_path, query, case_sensitive, self.search_result_limit))
+            if len(results) >= self.search_result_limit:
+                break
+
+        if disk_tasks and len(results) < self.search_result_limit:
+            from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+            worker_count = min(self._search_worker_count(), len(disk_tasks))
+            pending = {}
+            task_iter = iter(disk_tasks)
+
+            def submit_next(executor):
+                try:
+                    task = next(task_iter)
+                except StopIteration:
+                    return False
+                pending[executor.submit(_search_disk_file, task)] = task[0]
+                return True
+
+            with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                for _ in range(worker_count * 2):
+                    if not submit_next(executor):
+                        break
+
+                while pending and len(results) < self.search_result_limit:
+                    done, _not_done = wait(
+                        pending,
+                        timeout=0.05,
+                        return_when=FIRST_COMPLETED
+                    )
+                    if not done:
+                        QApplication.processEvents()
+                        continue
+
+                    for future in done:
+                        pending.pop(future, None)
+                        try:
+                            self._append_search_results(results, future.result())
+                        except Exception:
+                            pass
+                        if len(results) >= self.search_result_limit:
+                            break
+                        submit_next(executor)
+                    QApplication.processEvents()
+
+                for future in pending:
+                    future.cancel()
+
+        results.sort(key=lambda item: (
+            str(item.get("rel_path", item.get("path", ""))).lower(),
+            int(item.get("line", 0) or 0),
+            int(item.get("column", 0) or 0),
+        ))
+        return results[:self.search_result_limit]
 
     def select_text_location(self, editor, line_num, column=0, length=0, center=True):
         if not isinstance(editor, QPlainTextEdit):

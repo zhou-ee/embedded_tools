@@ -73,8 +73,7 @@ class ProjectConfigMixin:
 
             # 扫描当前打开的项目目录
             if self.project_dir:
-                project_cfgs = glob.glob(os.path.join(self.project_dir, "**", "*.cfg"), recursive=True)
-                for cfg in project_cfgs:
+                for cfg in self.iter_project_cfg_files():
                     self.cb_cfg_file.addItem(
                         f"[Project] {os.path.relpath(cfg, self.project_dir)}",
                         os.path.normpath(cfg)
@@ -115,6 +114,18 @@ class ProjectConfigMixin:
             self.cb_cfg_file.blockSignals(False)
             self._settings_loading = False
         self.on_backend_changed(self.cb_backend.currentText())
+
+    def iter_project_cfg_files(self):
+        if not self.project_dir:
+            return
+        for root, dirs, files in os.walk(self.project_dir):
+            dirs[:] = [
+                name for name in dirs
+                if not (hasattr(self, "_search_skip_dir") and self._search_skip_dir(name))
+            ]
+            for name in files:
+                if name.lower().endswith(".cfg"):
+                    yield os.path.normpath(os.path.join(root, name))
 
     def browse_cfg(self):
         f, _ = QFileDialog.getOpenFileName(

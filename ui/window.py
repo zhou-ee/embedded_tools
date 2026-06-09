@@ -62,6 +62,8 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
         self._nav_back_stack = []
         self._nav_forward_stack = []
         self._nav_restoring = False
+        self._source_resolve_cache = {}
+        self._symbol_filter_cache = []
         self.project_dir = ""
         self.tab_files = {}  # 跟踪编辑器打开的文件：editor_widget -> file_path
         self.openocd_path = self.auto_detect_openocd()

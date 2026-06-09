@@ -46,6 +46,9 @@ class ElfSymbolMixin:
             self.elf_parser = ElfParser(elf_path)
             self.all_symbols = self.elf_parser.parse()
             self.symbol_lookup = {s.name: s for s in self.all_symbols}
+            self._symbol_filter_cache = [
+                (str(s.name or "").lower(), s) for s in self.all_symbols
+            ]
             self.filter_symbols("")
             
             self.statusBar().showMessage(
@@ -60,19 +63,31 @@ class ElfSymbolMixin:
             QMessageBox.critical(self, "Error", f"Failed to parse ELF symbols:\n{e}")
             self.current_firmware_path = None
             self.symbol_lookup = {}
+            self._symbol_filter_cache = []
 
     def filter_symbols(self, txt):
         if not hasattr(self, 'all_symbols'): return
-        txt = txt.lower()
-        res = [s for s in self.all_symbols if txt in s.name.lower()][:500]
-        self.tbl_syms.setRowCount(0)
-        self.tbl_syms.setRowCount(len(res))
-        for r, s in enumerate(res):
-            i = QTableWidgetItem(s.name)
-            i.setData(Qt.ItemDataRole.UserRole, s)
-            self.tbl_syms.setItem(r, 0, i)
-            self.tbl_syms.setItem(r, 1, QTableWidgetItem(s.type_name))
-            self.tbl_syms.setItem(r, 2, QTableWidgetItem(f"0x{s.addr:X}"))
+        txt = str(txt or "").lower()
+        cache = getattr(self, "_symbol_filter_cache", None)
+        if cache is None or len(cache) != len(self.all_symbols):
+            cache = [(str(s.name or "").lower(), s) for s in self.all_symbols]
+            self._symbol_filter_cache = cache
+        res = [s for name, s in cache if txt in name][:500]
+
+        self.tbl_syms.setUpdatesEnabled(False)
+        self.tbl_syms.blockSignals(True)
+        try:
+            self.tbl_syms.setRowCount(len(res))
+            for r, s in enumerate(res):
+                i = QTableWidgetItem(s.name)
+                i.setData(Qt.ItemDataRole.UserRole, s)
+                self.tbl_syms.setItem(r, 0, i)
+                self.tbl_syms.setItem(r, 1, QTableWidgetItem(s.type_name))
+                self.tbl_syms.setItem(r, 2, QTableWidgetItem(f"0x{s.addr:X}"))
+        finally:
+            self.tbl_syms.blockSignals(False)
+            self.tbl_syms.setUpdatesEnabled(True)
+            self.tbl_syms.viewport().update()
 
     def add_watch_from_table(self, idx):
         sym = self.tbl_syms.item(idx.row(), 0).data(Qt.ItemDataRole.UserRole)

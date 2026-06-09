@@ -315,6 +315,14 @@ class SearchNavigationMixin:
             return ""
 
         raw = os.path.normpath(str(file_path))
+        cache_key = (
+            self._norm_source_path(self.project_dir),
+            self._norm_source_path(raw),
+        )
+        cached = getattr(self, "_source_resolve_cache", {}).get(cache_key)
+        if cached and os.path.exists(cached):
+            return cached
+
         candidates = []
         if os.path.isabs(raw):
             candidates.append(raw)
@@ -324,13 +332,17 @@ class SearchNavigationMixin:
 
         for candidate in candidates:
             if candidate and os.path.exists(candidate):
-                return candidate
+                resolved = os.path.normpath(candidate)
+                self._source_resolve_cache[cache_key] = resolved
+                return resolved
 
         if self.project_dir:
             basename = os.path.basename(raw)
             for candidate in glob.glob(os.path.join(self.project_dir, "**", basename), recursive=True):
                 if self.source_paths_match(candidate, raw):
-                    return os.path.normpath(candidate)
+                    resolved = os.path.normpath(candidate)
+                    self._source_resolve_cache[cache_key] = resolved
+                    return resolved
 
         return raw
 
