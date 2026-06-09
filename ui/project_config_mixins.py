@@ -1,0 +1,158 @@
+import os
+import sys
+import glob
+import json
+import re
+import shutil
+import multiprocessing
+from queue import Empty
+from PyQt6.QtWidgets import (
+    QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
+    QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
+    QAbstractItemView, QInputDialog, QDialog, QApplication,
+    QComboBox, QLabel, QFrame, QTabWidget, QTabBar, QSizePolicy,
+    QPlainTextEdit, QTreeView, QMenu, QCheckBox
+)
+from PyQt6.QtCore import Qt, QSettings, QTimer, QRect, QPoint, QEvent
+from PyQt6.QtGui import QKeySequence, QShortcut, QFileSystemModel, QTextCursor
+
+from core.bandwidth import check_bandwidth_feasibility
+from core.elf import ElfParser
+from core.svd import SvdParser
+from core.types import DebugBreakpoint, SymbolInfo
+from workers.monitor import MonitorEngine
+from workers.flasher import FlashWorker
+from workers.builder import BuildWorker, TOOLS_DIR
+from ui.watch_tree import WatchTreeWidget
+from ui.svd_registers import SvdRegisterPanel
+from ui.theme_manager import ThemeManager
+from ui.components import AutoTableWidget
+from ui.project_tree import ProjectFileIconProvider
+from ui.terminal_panel import TerminalPanel
+from ui.icon_factory import IconFactoryMixin
+from ui.docking import DebugDropOverlay
+from ui.pyocd_targets import PyOCDTargetDialog
+from ui.search_dialog import GlobalSearchDialog
+from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor, create_code_font
+
+class ProjectConfigMixin:
+    # ----------------- 路径与环境自动探测 -----------------
+    def auto_detect_openocd(self):
+        for root, dirs, files in os.walk(TOOLS_DIR):
+            for file in files:
+                if file.lower() == "openocd.exe":
+                    return os.path.join(root, file)
+        return shutil.which("openocd") or ""
+
+    def scan_cfg_files(self):
+        self._settings_loading = True
+        self.cb_cfg_file.blockSignals(True)
+        self.cb_cfg_file.clear()
+
+        try:
+            # 扫描用户配置目录
+            global_cfgs = glob.glob(os.path.join(self.global_cfg_dir, "*.cfg"))
+            for cfg in global_cfgs:
+                self.cb_cfg_file.addItem(f"[Global] {os.path.basename(cfg)}", os.path.normpath(cfg))
+
+            # 扫描当前打开的项目目录
+            if self.project_dir:
+                project_cfgs = glob.glob(os.path.join(self.project_dir, "**", "*.cfg"), recursive=True)
+                for cfg in project_cfgs:
+                    self.cb_cfg_file.addItem(
+                        f"[Project] {os.path.relpath(cfg, self.project_dir)}",
+                        os.path.normpath(cfg)
+                    )
+
+            # 恢复已保存的参数配置
+            if self.project_dir:
+                cfg_save_path = os.path.join(self.project_dir, ".arm_builder.json")
+                if os.path.exists(cfg_save_path):
+                    try:
+                        with open(cfg_save_path, 'r', encoding='utf-8') as f:
+                            data = json.load(f)
+                            saved_path = data.get("cfg_path")
+                            if saved_path:
+                                index = self.cb_cfg_file.findData(saved_path)
+                                if index != -1:
+                                    self.cb_cfg_file.setCurrentIndex(index)
+                                else:
+                                    if os.path.exists(saved_path):
+                                        self.cb_cfg_file.addItem(f"[External] {os.path.basename(saved_path)}", saved_path)
+                                        self.cb_cfg_file.setCurrentIndex(self.cb_cfg_file.count() - 1)
+                            self.cb_flash_mode.setCurrentText(data.get("flash_mode", "Run"))
+                            self.le_cmake_opts.setText(data.get("cmake_options", ""))
+                            backend_name = data.get("backend_type", "PyOCD")
+                            self.cb_backend.setCurrentText(backend_name)
+                            target_type = data.get("target_type", self.target_type)
+                            if target_type is not None:
+                                self.target_type = str(target_type).strip()
+                                display = self.target_type if self.target_type else "Auto"
+                                self.btn_target.setText(f"Target: {display}")
+                            self.svd_file_path = str(data.get("svd_path", "") or "").strip()
+                            self.restore_breakpoints(data.get("breakpoints", []))
+                            if self.svd_file_path and os.path.exists(self.svd_file_path):
+                                self.load_svd_file(self.svd_file_path, save=False, announce=False, quiet=True)
+                    except:
+                        pass
+        finally:
+            self.cb_cfg_file.blockSignals(False)
+            self._settings_loading = False
+        self.on_backend_changed(self.cb_backend.currentText())
+
+    def browse_cfg(self):
+        f, _ = QFileDialog.getOpenFileName(
+            self, "Select OpenOCD Config", self.global_cfg_dir, "Config Files (*.cfg);;All Files (*)"
+        )
+        if f:
+            f = os.path.normpath(f)
+            index = self.cb_cfg_file.findData(f)
+            if index != -1:
+                self.cb_cfg_file.setCurrentIndex(index)
+            else:
+                self.cb_cfg_file.addItem(f"[External] {os.path.basename(f)}", f)
+                self.cb_cfg_file.setCurrentIndex(self.cb_cfg_file.count() - 1)
+            self.save_project_settings()
+
+    def save_project_settings(self, *args):
+        if self._settings_loading:
+            return
+        if not self.project_dir: return
+        data = {
+            "cfg_path": self.cb_cfg_file.currentData(),
+            "flash_mode": self.cb_flash_mode.currentText(),
+            "cmake_options": self.le_cmake_opts.text(),
+            "backend_type": self.cb_backend.currentText(),
+            "target_type": self.target_type,
+            "svd_path": self.svd_file_path,
+            "breakpoints": self.serialize_breakpoints()
+        }
+        try:
+            with open(os.path.join(self.project_dir, ".arm_builder.json"), 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except:
+            pass
+
+    def get_latest_elf(self):
+        build_dir = os.path.join(self.project_dir, "build")
+        if not os.path.exists(build_dir): return None
+        elfs = glob.glob(os.path.join(build_dir, "**", "*.elf"), recursive=True)
+        return max(elfs, key=os.path.getmtime) if elfs else None
+
+    def get_latest_firmware(self):
+        build_dir = os.path.join(self.project_dir, "build")
+        if not os.path.exists(build_dir): return None
+        elfs = []
+        for ext in ["*.elf", "*.hex", "*.bin"]:
+            elfs.extend(glob.glob(os.path.join(build_dir, "**", ext), recursive=True))
+        return max(elfs, key=os.path.getmtime) if elfs else None
+
+    def get_backend_config(self):
+        return {
+            "backend": self.cb_backend.currentText().lower(),
+            "target_type": self.target_type,
+            "cfg_file": self.cb_cfg_file.currentData(),
+            "openocd_path": self.openocd_path,
+            "elf_path": self.current_firmware_path or ""
+        }
+
