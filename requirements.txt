@@ -1,0 +1,30 @@
+# Core runtime dependencies for Embedded Development Suite
+# System tools such as CMake, Ninja, GCC, and OpenOCD are bundled under tools/.
+
+PyQt6==6.10.2
+QtAwesome==1.4.2
+qtpy==2.4.3
+
+pyocd==0.42.0
+pyelftools==0.32
+pyserial==3.5
+pyusb==1.3.1
+libusb-package==1.0.26.3
+capstone==5.0.7
+cmsis-pack-manager==0.6.0
+colorama==0.4.6
+hidapi==0.15.0
+importlib_metadata==8.7.1
+importlib_resources==6.5.2
+intelhex==2.3.0
+intervaltree==3.2.1
+lark==1.3.1
+natsort==8.4.0
+prettytable==3.17.0
+pylink-square==1.7.0
+PyYAML==6.0.3
+typing_extensions==4.15.0
+
+# Optional but useful for local bundling
+pyinstaller==6.17.0
+pyinstaller-hooks-contrib==2025.10
