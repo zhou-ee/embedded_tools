@@ -3,8 +3,6 @@ import csv
 import sys
 import os
 from datetime import datetime
-from collections import deque
-from itertools import islice
 from PyQt6.QtWidgets import (
     QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
     QSpinBox, QLabel, QApplication, QSpacerItem, QSizePolicy, QCheckBox,
@@ -111,10 +109,11 @@ class ModernScopeWidget(QWidget):
         self.max_buffer = 50000
         self.view_width_pts = 1000.0
 
-        self.timestamps = deque(maxlen=self.max_buffer)
+        self.timestamps = []
         self.curves = {}
         self.symbols_info = {}
         self.latest_values = {}
+        self.curve_visibility = {}
 
         self.colors = [
             QColor("#00E5FF"), QColor("#FF0055"), QColor("#39FF14"),
@@ -202,8 +201,8 @@ class ModernScopeWidget(QWidget):
         has_visible_value = False
         auto_min = 0.0
         auto_max = 0.0
-        for addr, dq in self.curves.items():
-            sliced = list(islice(dq, start_idx, end_idx))
+        for addr, values in self._visible_curves():
+            sliced = values[start_idx:end_idx]
             visible_data[addr] = sliced
             for value in sliced:
                 if math.isnan(value):
@@ -340,14 +339,34 @@ class ModernScopeWidget(QWidget):
                 self.curves.pop(addr, None)
                 self.color_map.pop(addr, None)
                 self.latest_values.pop(addr, None)
+                self.curve_visibility.pop(addr, None)
+
+        for addr in active_addrs:
+            self.curve_visibility.setdefault(addr, True)
 
         if not active_addrs:
             self.timestamps.clear()
             self.curves.clear()
             self.color_map.clear()
             self.latest_values.clear()
+            self.curve_visibility.clear()
             self.exact_view_offset = 0.0
 
+        self.request_render()
+
+    def _visible_curves(self):
+        for addr, values in self.curves.items():
+            if self.curve_visibility.get(addr, True):
+                yield addr, values
+
+    def is_curve_visible(self, addr):
+        return self.curve_visibility.get(int(addr), True)
+
+    def set_curve_visible(self, addr, visible):
+        addr = int(addr)
+        self.curve_visibility[addr] = bool(visible)
+        if not visible and self._hover_state is not None:
+            self._emit_hover_state()
         self.request_render()
 
     def add_data_batch(self, batch_list):
@@ -359,11 +378,10 @@ class ModernScopeWidget(QWidget):
             self.timestamps.append(ts)
             for addr in data_dict.keys():
                 if addr not in self.curves:
-                    self.curves[addr] = deque(
-                        [float('nan')] * (len(self.timestamps) - 1),
-                        maxlen=self.max_buffer)
+                    self.curves[addr] = [float('nan')] * (len(self.timestamps) - 1)
                     self.color_map[addr] = self.colors[
                         len(self.curves) % len(self.colors)]
+                    self.curve_visibility.setdefault(addr, True)
 
             for addr in list(self.curves.keys()):
                 val = data_dict.get(addr, float('nan'))
@@ -375,6 +393,12 @@ class ModernScopeWidget(QWidget):
                 except:
                     self.curves[addr].append(float('nan'))
                     self.latest_values[addr] = float('nan')
+
+        excess = len(self.timestamps) - self.max_buffer
+        if excess > 0:
+            del self.timestamps[:excess]
+            for values in self.curves.values():
+                del values[:excess]
 
         if not self.follow_latest:
             self.exact_view_offset += new_count
@@ -661,7 +685,7 @@ class ModernScopeWidget(QWidget):
                             path.lineTo(x, y1)
                             path.lineTo(x, y2)
 
-                if is_dark and step <= 2:
+                if is_dark and step <= 2 and data_len <= 700:
                     glow_color = QColor(base_color)
                     glow_color.setAlpha(40)
                     painter.setPen(QPen(glow_color, 6, Qt.PenStyle.SolidLine,
@@ -729,7 +753,6 @@ class ModernScopeWidget(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         try:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
 
             app = QApplication.instance()
@@ -987,6 +1010,7 @@ class ScopeWindow(QMainWindow):
         self.resize(1000, 650)
         self.default_palette = QApplication.palette()
         self.current_freq = 50
+        self._updating_symbols_table = False
 
         main_widget = QWidget()
         self.setCentralWidget(main_widget)
@@ -1100,9 +1124,9 @@ class ScopeWindow(QMainWindow):
         symbols_header.addWidget(self.btn_clear_symbols)
         sidebar_layout.addLayout(symbols_header)
 
-        self.tbl_symbols = QTableWidget(0, 6)
+        self.tbl_symbols = QTableWidget(0, 7)
         self.tbl_symbols.setObjectName("ScopeSignalsTable")
-        self.tbl_symbols.setHorizontalHeaderLabels(["Name", "Type", "Address", "Last", "Cursor", ""])
+        self.tbl_symbols.setHorizontalHeaderLabels(["Show", "Name", "Type", "Address", "Last", "Cursor", ""])
         self.tbl_symbols.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tbl_symbols.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tbl_symbols.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -1110,13 +1134,15 @@ class ScopeWindow(QMainWindow):
         self.tbl_symbols.setAlternatingRowColors(True)
         self.tbl_symbols.setShowGrid(False)
         self.tbl_symbols.setMinimumHeight(110)
+        self.tbl_symbols.itemChanged.connect(self.on_symbol_item_changed)
         header = self.tbl_symbols.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
         sidebar_layout.addWidget(self.tbl_symbols, 1)
         self.scope_splitter.addWidget(sidebar)
         self.scope_splitter.setStretchFactor(0, 4)
@@ -1185,47 +1211,73 @@ class ScopeWindow(QMainWindow):
 
     def refresh_symbol_table(self):
         symbols = self.scope.symbols_info
+        self._updating_symbols_table = True
         self.tbl_symbols.setRowCount(0)
 
-        for row, (addr, info) in enumerate(
-                sorted(symbols.items(), key=lambda item: item[1].get('name', str(item[0])))):
-            self.tbl_symbols.insertRow(row)
-            name = info.get('name', f"0x{addr:X}")
-            type_name = info.get('type_name') or f"{info.get('size', 0)} bytes"
+        try:
+            for row, (addr, info) in enumerate(
+                    sorted(symbols.items(), key=lambda item: item[1].get('name', str(item[0])))):
+                self.tbl_symbols.insertRow(row)
+                name = info.get('name', f"0x{addr:X}")
+                type_name = info.get('type_name') or f"{info.get('size', 0)} bytes"
 
-            name_item = self._table_item(name, addr)
-            color = self.scope.color_map.get(addr)
-            if color is not None:
-                name_item.setForeground(QBrush(color))
+                show_item = QTableWidgetItem("")
+                show_item.setFlags(
+                    Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsSelectable
+                    | Qt.ItemFlag.ItemIsUserCheckable
+                )
+                show_item.setData(Qt.ItemDataRole.UserRole, int(addr))
+                show_item.setCheckState(
+                    Qt.CheckState.Checked if self.scope.is_curve_visible(addr) else Qt.CheckState.Unchecked
+                )
+                show_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.tbl_symbols.setItem(row, 0, show_item)
 
-            self.tbl_symbols.setItem(row, 0, name_item)
-            self.tbl_symbols.setItem(row, 1, self._table_item(type_name, addr))
-            self.tbl_symbols.setItem(
-                row, 2,
-                self._table_item(f"0x{addr:08X}", addr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            )
-            self.tbl_symbols.setItem(
-                row, 3,
-                self._table_item(self._format_latest_value(addr), addr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            )
-            self.tbl_symbols.setItem(
-                row, 4,
-                self._table_item(self._format_cursor_value(addr), addr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            )
+                name_item = self._table_item(name, addr)
+                color = self.scope.color_map.get(addr)
+                if color is not None:
+                    name_item.setForeground(QBrush(color))
 
-            btn_remove = QPushButton("Remove")
-            btn_remove.setObjectName("ScopeRemoveButton")
-            btn_remove.clicked.connect(lambda checked=False, a=addr: self.request_remove_symbol(a))
-            self.tbl_symbols.setCellWidget(row, 5, btn_remove)
-            self.tbl_symbols.setRowHeight(row, 28)
+                self.tbl_symbols.setItem(row, 1, name_item)
+                self.tbl_symbols.setItem(row, 2, self._table_item(type_name, addr))
+                self.tbl_symbols.setItem(
+                    row, 3,
+                    self._table_item(f"0x{addr:08X}", addr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                )
+                self.tbl_symbols.setItem(
+                    row, 4,
+                    self._table_item(self._format_latest_value(addr), addr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                )
+                self.tbl_symbols.setItem(
+                    row, 5,
+                    self._table_item(self._format_cursor_value(addr), addr, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                )
+
+                btn_remove = QPushButton("Remove")
+                btn_remove.setObjectName("ScopeRemoveButton")
+                btn_remove.clicked.connect(lambda checked=False, a=addr: self.request_remove_symbol(a))
+                self.tbl_symbols.setCellWidget(row, 6, btn_remove)
+                self.tbl_symbols.setRowHeight(row, 28)
+        finally:
+            self._updating_symbols_table = False
 
         self.btn_clear_symbols.setEnabled(bool(symbols))
 
+    def on_symbol_item_changed(self, item):
+        if self._updating_symbols_table or item is None or item.column() != 0:
+            return
+        addr = item.data(Qt.ItemDataRole.UserRole)
+        if addr is None:
+            return
+        self.scope.set_curve_visible(int(addr), item.checkState() == Qt.CheckState.Checked)
+        self.refresh_symbol_values()
+
     def refresh_symbol_values(self):
         for row in range(self.tbl_symbols.rowCount()):
-            item = self.tbl_symbols.item(row, 0)
-            value_item = self.tbl_symbols.item(row, 3)
-            cursor_item = self.tbl_symbols.item(row, 4)
+            item = self.tbl_symbols.item(row, 1)
+            value_item = self.tbl_symbols.item(row, 4)
+            cursor_item = self.tbl_symbols.item(row, 5)
             if not item or not value_item or not cursor_item:
                 continue
             addr = item.data(Qt.ItemDataRole.UserRole)

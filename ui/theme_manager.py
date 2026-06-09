@@ -43,8 +43,8 @@ class ThemeManager:
                 bg_color = ctypes.c_int(0x00342C28)
                 text_color = ctypes.c_int(0x00BFB2AB)
             else:
-                bg_color = ctypes.c_int(0x00FAF6F4)
-                text_color = ctypes.c_int(0x00362F2B)
+                bg_color = ctypes.c_int(0x00F4F4F4)
+                text_color = ctypes.c_int(0x00423A38)
 
             set_window_attribute(hwnd, 35, ctypes.byref(bg_color), ctypes.sizeof(bg_color))
             set_window_attribute(hwnd, 36, ctypes.byref(text_color), ctypes.sizeof(text_color))

@@ -270,11 +270,52 @@ class PyOCDTargetDialog(QDialog):
 class CCppHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
         super().__init__(document)
+        self.commentStartExpression = QRegularExpression(r"/\*")
+        self.commentEndExpression = QRegularExpression(r"\*/")
+        self.highlightingRules = []
+        self.refresh_theme()
+
+    def _is_dark_mode(self):
+        app = QApplication.instance()
+        if app is None:
+            return True
+        value = app.property("is_dark_mode")
+        return True if value is None else bool(value)
+
+    def _make_format(self, color, bold=False, italic=False):
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(color))
+        if bold:
+            fmt.setFontWeight(QFont.Weight.Bold)
+        fmt.setFontItalic(bool(italic))
+        return fmt
+
+    def _syntax_colors(self):
+        if self._is_dark_mode():
+            return {
+                "keyword": "#c678dd",
+                "type": "#e5c07b",
+                "preprocessor": "#e5c07b",
+                "function": "#61afef",
+                "number": "#d19a66",
+                "string": "#98c379",
+                "comment": "#5c6370",
+            }
+        return {
+            "keyword": "#a626a4",
+            "type": "#986801",
+            "preprocessor": "#c18401",
+            "function": "#4078f2",
+            "number": "#986801",
+            "string": "#50a14f",
+            "comment": "#a0a1a7",
+        }
+
+    def refresh_theme(self):
+        colors = self._syntax_colors()
         self.highlightingRules = []
 
-        keywordFormat = QTextCharFormat()
-        keywordFormat.setForeground(QColor("#c678dd"))
-        keywordFormat.setFontWeight(QFont.Weight.Bold)
+        keywordFormat = self._make_format(colors["keyword"], bold=True)
         keywords = ["return", "if", "else", "for", "while", "do", "switch",
                     "case", "default", "break", "continue", "struct", "class",
                     "public", "private", "protected", "static", "const",
@@ -285,8 +326,7 @@ class CCppHighlighter(QSyntaxHighlighter):
             self.highlightingRules.append(
                 (QRegularExpression(rf"\b{word}\b"), keywordFormat))
 
-        typeFormat = QTextCharFormat()
-        typeFormat.setForeground(QColor("#e5c07b"))
+        typeFormat = self._make_format(colors["type"])
         types = ["int", "float", "double", "char", "void", "bool", "unsigned",
                  "signed", "short", "long", "size_t", "uint8_t", "uint16_t",
                  "uint32_t", "int8_t", "int16_t", "int32_t", "auto"]
@@ -294,18 +334,15 @@ class CCppHighlighter(QSyntaxHighlighter):
             self.highlightingRules.append(
                 (QRegularExpression(rf"\b{word}\b"), typeFormat))
 
-        preprocessorFormat = QTextCharFormat()
-        preprocessorFormat.setForeground(QColor("#e5c07b"))
+        preprocessorFormat = self._make_format(colors["preprocessor"])
         self.highlightingRules.append(
             (QRegularExpression(r"#[^\n]*"), preprocessorFormat))
 
-        functionFormat = QTextCharFormat()
-        functionFormat.setForeground(QColor("#61afef"))
+        functionFormat = self._make_format(colors["function"])
         self.highlightingRules.append(
             (QRegularExpression(r"\b[A-Za-z0-9_]+(?=\()"), functionFormat))
 
-        numberFormat = QTextCharFormat()
-        numberFormat.setForeground(QColor("#d19a66"))
+        numberFormat = self._make_format(colors["number"])
         self.highlightingRules.append((QRegularExpression(
             r"\b[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?([fFlL]?)\b"), numberFormat))
         self.highlightingRules.append(
@@ -314,24 +351,18 @@ class CCppHighlighter(QSyntaxHighlighter):
         self.highlightingRules.append(
             (QRegularExpression(r"\b0[xX][0-9a-fA-F]+\b"), numberFormat))
 
-        stringFormat = QTextCharFormat()
-        stringFormat.setForeground(QColor("#98c379"))
+        stringFormat = self._make_format(colors["string"])
         self.highlightingRules.append(
             (QRegularExpression(r"\"[^\"]*\""), stringFormat))
         self.highlightingRules.append(
             (QRegularExpression(r"\'[^\']*\'"), stringFormat))
 
-        self.singleLineCommentFormat = QTextCharFormat()
-        self.singleLineCommentFormat.setForeground(QColor("#5c6370"))
-        self.singleLineCommentFormat.setFontItalic(True)
+        self.singleLineCommentFormat = self._make_format(colors["comment"], italic=True)
         self.highlightingRules.append(
             (QRegularExpression(r"//[^\n]*"), self.singleLineCommentFormat))
 
-        self.multiLineCommentFormat = QTextCharFormat()
-        self.multiLineCommentFormat.setForeground(QColor("#5c6370"))
-        self.multiLineCommentFormat.setFontItalic(True)
-        self.commentStartExpression = QRegularExpression(r"/\*")
-        self.commentEndExpression = QRegularExpression(r"\*/")
+        self.multiLineCommentFormat = self._make_format(colors["comment"], italic=True)
+        self.rehighlight()
 
     def highlightBlock(self, text):
         for pattern, fmt in self.highlightingRules:
@@ -364,9 +395,47 @@ class CMakeHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
         super().__init__(document)
         self.highlightingRules = []
+        self.refresh_theme()
 
-        command_format = QTextCharFormat()
-        command_format.setForeground(QColor("#61afef"))
+    def _is_dark_mode(self):
+        app = QApplication.instance()
+        if app is None:
+            return True
+        value = app.property("is_dark_mode")
+        return True if value is None else bool(value)
+
+    def _make_format(self, color, bold=False, italic=False):
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(color))
+        if bold:
+            fmt.setFontWeight(QFont.Weight.Bold)
+        fmt.setFontItalic(bool(italic))
+        return fmt
+
+    def _syntax_colors(self):
+        if self._is_dark_mode():
+            return {
+                "command": "#61afef",
+                "keyword": "#c678dd",
+                "variable": "#56b6c2",
+                "string": "#98c379",
+                "number": "#d19a66",
+                "comment": "#5c6370",
+            }
+        return {
+            "command": "#4078f2",
+            "keyword": "#a626a4",
+            "variable": "#0184bc",
+            "string": "#50a14f",
+            "number": "#986801",
+            "comment": "#a0a1a7",
+        }
+
+    def refresh_theme(self):
+        colors = self._syntax_colors()
+        self.highlightingRules = []
+
+        command_format = self._make_format(colors["command"])
         commands = [
             "add_compile_definitions", "add_compile_options", "add_custom_command",
             "add_custom_target", "add_definitions", "add_executable",
@@ -385,9 +454,7 @@ class CMakeHighlighter(QSyntaxHighlighter):
         self.highlightingRules.append(
             (QRegularExpression(r"(?i)\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\()"), command_format))
 
-        keyword_format = QTextCharFormat()
-        keyword_format.setForeground(QColor("#c678dd"))
-        keyword_format.setFontWeight(QFont.Weight.Bold)
+        keyword_format = self._make_format(colors["keyword"], bold=True)
         keywords = [
             "if", "elseif", "else", "endif", "foreach", "endforeach",
             "while", "endwhile", "function", "endfunction", "macro",
@@ -399,28 +466,24 @@ class CMakeHighlighter(QSyntaxHighlighter):
             self.highlightingRules.append(
                 (QRegularExpression(rf"(?i)\b{word}\b"), keyword_format))
 
-        variable_format = QTextCharFormat()
-        variable_format.setForeground(QColor("#56b6c2"))
+        variable_format = self._make_format(colors["variable"])
         self.highlightingRules.append(
             (QRegularExpression(r"\$\{[^}\n]+\}"), variable_format))
         self.highlightingRules.append(
             (QRegularExpression(r"\$<[^>\n]+>"), variable_format))
 
-        string_format = QTextCharFormat()
-        string_format.setForeground(QColor("#98c379"))
+        string_format = self._make_format(colors["string"])
         self.highlightingRules.append(
             (QRegularExpression(r"\"([^\"\\]|\\.)*\""), string_format))
 
-        number_format = QTextCharFormat()
-        number_format.setForeground(QColor("#d19a66"))
+        number_format = self._make_format(colors["number"])
         self.highlightingRules.append(
             (QRegularExpression(r"\b[0-9]+(\.[0-9]+)?\b"), number_format))
 
-        comment_format = QTextCharFormat()
-        comment_format.setForeground(QColor("#5c6370"))
-        comment_format.setFontItalic(True)
+        comment_format = self._make_format(colors["comment"], italic=True)
         self.highlightingRules.append(
             (QRegularExpression(r"#[^\n]*"), comment_format))
+        self.rehighlight()
 
     def highlightBlock(self, text):
         for pattern, fmt in self.highlightingRules:
@@ -482,16 +545,42 @@ class CodeEditor(QPlainTextEdit):
         self.highlight_current_line()
 
     def refresh_theme(self):
+        self._apply_code_editor_stylesheet()
+        highlighter = getattr(self, "highlighter", None)
+        if hasattr(highlighter, "refresh_theme"):
+            highlighter.refresh_theme()
         self.highlight_current_line()
         self.line_number_area.update()
+
+    def _apply_code_editor_stylesheet(self):
+        font = self.font()
+        point_size = max(1, int(font.pointSize() or 10))
+        if self.is_dark_mode():
+            bg = "#282c34"
+            fg = "#abb2bf"
+            selection_bg = "#3e5f9f"
+            selection_fg = "#ffffff"
+        else:
+            bg = "#fafafa"
+            fg = "#383a42"
+            selection_bg = "#d7e7ff"
+            selection_fg = "#383a42"
+        self.setStyleSheet(
+            f"font-family: '{font.family()}'; "
+            f"font-size: {point_size}pt; "
+            f"background-color: {bg}; "
+            f"color: {fg}; "
+            "border: none; "
+            "padding: 0; "
+            f"selection-background-color: {selection_bg}; "
+            f"selection-color: {selection_fg};"
+        )
 
     def set_code_font_size(self, point_size):
         font = create_code_font(int(point_size))
         self.setFont(font)
         self.document().setDefaultFont(font)
-        self.setStyleSheet(
-            f"font-family: '{font.family()}'; font-size: {int(point_size)}pt;"
-        )
+        self._apply_code_editor_stylesheet()
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
         self.update_line_number_area_width(0)
         self.highlight_current_line()
@@ -550,19 +639,19 @@ class CodeEditor(QPlainTextEdit):
                 "search_current_text": QColor("#ffffff"),
             }
         return {
-            "current_line": QColor("#eef4ff"),
-            "execution_line": QColor("#f8f1d5"),
-            "line_number_area": QColor("#eef1f6"),
-            "current_number": QColor("#111827"),
-            "execution_number": QColor("#7c5c14"),
-            "line_number": QColor("#7d8793"),
-            "breakpoint": QColor("#dc2626"),
-            "breakpoint_border": QColor("#b91c1c"),
-            "breakpoint_disabled": QColor("#9ca3af"),
-            "gutter_hover": QColor("#dde8ff"),
-            "execution_arrow": QColor("#d19a66"),
+            "current_line": QColor("#f0f2f5"),
+            "execution_line": QColor("#fff4ce"),
+            "line_number_area": QColor("#f4f4f4"),
+            "current_number": QColor("#383a42"),
+            "execution_number": QColor("#c18401"),
+            "line_number": QColor("#a0a1a7"),
+            "breakpoint": QColor("#e45649"),
+            "breakpoint_border": QColor("#ca3f36"),
+            "breakpoint_disabled": QColor("#a0a1a7"),
+            "gutter_hover": QColor("#e6e9ef"),
+            "execution_arrow": QColor("#c18401"),
             "search_match": QColor("#fff0b3"),
-            "search_current": QColor("#477be8"),
+            "search_current": QColor("#4078f2"),
             "search_current_text": QColor("#ffffff"),
         }
 
@@ -981,7 +1070,7 @@ class GlobalSearchDialog(QDialog):
 
 class FloatingDebugDialog(QDialog):
     def __init__(self, owner, widget, title, previous_pane=None):
-        super().__init__(owner)
+        super().__init__(owner, Qt.WindowType.Window)
         self.owner = owner
         self.widget = widget
         self.title = title
@@ -989,11 +1078,25 @@ class FloatingDebugDialog(QDialog):
         self._restoring = False
 
         self.setWindowTitle(title)
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, True)
         self.resize(920, 560)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(widget)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if hasattr(self.widget, "focus_terminal"):
+            widget = self.widget
+            QTimer.singleShot(0, widget.focus_terminal)
+        elif self.widget is not None:
+            widget = self.widget
+            QTimer.singleShot(0, lambda w=widget: w.setFocus(Qt.FocusReason.ActiveWindowFocusReason))
 
     def closeEvent(self, event):
         if not self._restoring and self.owner and not getattr(self.owner, "_closing", False):
@@ -1003,19 +1106,52 @@ class FloatingDebugDialog(QDialog):
 
 class FloatingEditorDialog(QDialog):
     def __init__(self, owner, editor, title, previous_pane=None):
-        super().__init__(owner)
+        super().__init__(owner, Qt.WindowType.Window)
         self.owner = owner
         self.editor = editor
         self.title = title
         self.previous_pane = previous_pane
         self._restoring = False
+        self._shortcuts = []
 
         self.setWindowTitle(title)
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, True)
         self.resize(980, 680)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(editor)
+        self._install_shortcuts()
+
+    def _add_shortcut(self, sequence, callback):
+        shortcut = QShortcut(QKeySequence(sequence), self)
+        shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        shortcut.activated.connect(callback)
+        self._shortcuts.append(shortcut)
+
+    def _install_shortcuts(self):
+        self._add_shortcut("Ctrl+S", self.owner.save_current_file)
+        self._add_shortcut("Ctrl+F", lambda: self.owner.show_find_bar(replace_mode=False))
+        self._add_shortcut("Ctrl+R", lambda: self.owner.show_find_bar(replace_mode=True))
+        self._add_shortcut("Ctrl+0", self.owner.reset_editor_zoom)
+        self._add_shortcut("Ctrl+-", lambda: self.owner.zoom_editors(-1))
+        for sequence in ("Ctrl+=", "Ctrl++"):
+            self._add_shortcut(sequence, lambda: self.owner.zoom_editors(1))
+        for sequence in ("Alt+Left", "Ctrl+Alt+Left"):
+            self._add_shortcut(sequence, self.owner.navigate_back)
+        for sequence in ("Alt+Right", "Ctrl+Alt+Right"):
+            self._add_shortcut(sequence, self.owner.navigate_forward)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.owner is not None and self.editor is not None:
+            editor = self.editor
+            self.owner._remember_active_editor(editor)
+            QTimer.singleShot(0, lambda e=editor: e.setFocus(Qt.FocusReason.ActiveWindowFocusReason))
 
     def closeEvent(self, event):
         if not self._restoring and self.owner and not getattr(self.owner, "_closing", False):
@@ -1025,7 +1161,7 @@ class FloatingEditorDialog(QDialog):
 
 class FloatingToolDialog(QDialog):
     def __init__(self, owner, tool_id, frame, title, previous_area=None):
-        super().__init__(owner)
+        super().__init__(owner, Qt.WindowType.Window)
         self.owner = owner
         self.tool_id = tool_id
         self.frame = frame
@@ -1034,11 +1170,22 @@ class FloatingToolDialog(QDialog):
         self._restoring = False
 
         self.setWindowTitle(title)
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, True)
         self.resize(420, 620)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(frame)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.frame is not None:
+            frame = self.frame
+            QTimer.singleShot(0, lambda f=frame: f.setFocus(Qt.FocusReason.ActiveWindowFocusReason))
 
     def closeEvent(self, event):
         if not self._restoring and self.owner and not getattr(self.owner, "_closing", False):
@@ -1213,6 +1360,7 @@ class DebuggerWindow(QMainWindow):
         self._closing = False
         self.editor_panes = []
         self.active_editor_tabs = None
+        self.last_active_editor = None
         self.editor_floating_dialogs = []
         self._editor_tab_drag = None
         self.debug_panes = []
@@ -1307,11 +1455,28 @@ class DebuggerWindow(QMainWindow):
             widget = widget.parentWidget()
         return None
 
+    def _remember_active_editor(self, editor):
+        if not isinstance(editor, CodeEditor) or editor not in getattr(self, "tab_files", {}):
+            return
+        self.last_active_editor = editor
+        pane = self.find_editor_pane(editor)
+        if pane is not None:
+            self._set_active_editor_pane(pane)
+
     def _event_belongs_to_window(self, obj):
         widget = self._widget_from_event_object(obj)
         while widget:
             if widget is self:
                 return True
+            for dialog in getattr(self, "editor_floating_dialogs", []):
+                if widget is dialog:
+                    return True
+            for dialog in getattr(self, "debug_floating_dialogs", []):
+                if widget is dialog:
+                    return True
+            for dialog in getattr(self, "tool_floating_dialogs", []):
+                if widget is dialog:
+                    return True
             widget = widget.parentWidget()
         return False
 
@@ -1323,12 +1488,13 @@ class DebuggerWindow(QMainWindow):
         if self._handle_debug_tab_drag_event(obj, event):
             return True
 
+        if event.type() == QEvent.Type.FocusIn:
+            self._remember_active_editor(self._editor_from_event_object(obj))
+
         if event.type() == QEvent.Type.MouseButtonPress and self._event_belongs_to_window(obj):
             editor = self._editor_from_event_object(obj)
             if editor:
-                pane = self.find_editor_pane(editor)
-                if pane is not None:
-                    self._set_active_editor_pane(pane)
+                self._remember_active_editor(editor)
             if event.button() == Qt.MouseButton.XButton1:
                 self.navigate_back()
                 event.accept()
@@ -1746,10 +1912,10 @@ class DebuggerWindow(QMainWindow):
 
     def _icon_color_name(self, accent=False, warn=False):
         if warn:
-            return "#e06c75" if self.is_dark_mode else "#dc2626"
+            return "#e06c75" if self.is_dark_mode else "#e45649"
         if accent:
-            return "#61afef" if self.is_dark_mode else "#2563eb"
-        return "#abb2bf" if self.is_dark_mode else "#4b5565"
+            return "#61afef" if self.is_dark_mode else "#4078f2"
+        return "#abb2bf" if self.is_dark_mode else "#4b5263"
 
     def _icon_provider(self):
         if hasattr(self, "_qtawesome_provider"):
@@ -2119,6 +2285,7 @@ class DebuggerWindow(QMainWindow):
             pane.setTabToolTip(index, tooltip)
         pane.setCurrentIndex(index)
         self.active_editor_tabs = pane
+        self._remember_active_editor(editor)
         return index
 
     def _take_editor_tab(self, pane, index):
@@ -2133,6 +2300,8 @@ class DebuggerWindow(QMainWindow):
             "source_pane": pane,
         }
         pane.removeTab(index)
+        if editor is not None:
+            editor.setParent(None)
         return tab
 
     def _take_editor_tab_widget(self, pane, editor):
@@ -2313,6 +2482,8 @@ class DebuggerWindow(QMainWindow):
             "source_pane": pane,
         }
         pane.removeTab(index)
+        if widget is not None:
+            widget.setParent(None)
         return tab
 
     def _take_debug_tab_widget(self, pane, widget):
@@ -3219,7 +3390,7 @@ class DebuggerWindow(QMainWindow):
         row1 = QHBoxLayout()
         row1.setSpacing(6)
         self.lbl_title = QLabel("Embedded Tool")
-        self.lbl_title.setStyleSheet("font-size: 14px; font-weight: bold; color: #ffffff;")
+        self.lbl_title.setObjectName("ProjectTitle")
         row1.addWidget(self.lbl_title)
 
         btn_select_proj = QPushButton("Open")
@@ -3847,6 +4018,8 @@ class DebuggerWindow(QMainWindow):
 
         if editor in self.tab_files:
             del self.tab_files[editor]
+        if self.last_active_editor is editor:
+            self.last_active_editor = None
         pane.removeTab(index)
         self._remove_editor_pane_if_empty(pane)
         editor.deleteLater()
@@ -3893,13 +4066,32 @@ class DebuggerWindow(QMainWindow):
         self.txt_log.appendHtml(html_text)
 
     def active_code_editor(self):
+        app = QApplication.instance()
+        focus_widget = app.focusWidget() if app is not None else None
+        focused_editor = self._editor_from_event_object(focus_widget)
+        if focused_editor in self.tab_files:
+            self._remember_active_editor(focused_editor)
+            return focused_editor
+
+        if self.last_active_editor in self.tab_files:
+            return self.last_active_editor
+
         pane = self.current_editor_pane() if hasattr(self, "editor_panes") else None
         editor = pane.currentWidget() if pane is not None else None
-        return editor if isinstance(editor, CodeEditor) else None
+        if isinstance(editor, CodeEditor):
+            self._remember_active_editor(editor)
+            return editor
+        return None
 
     def on_editor_tab_changed(self, _index):
-        editor = self.active_code_editor()
+        pane = self.current_editor_pane()
+        editor = pane.currentWidget() if pane is not None else None
+        if isinstance(editor, CodeEditor):
+            self._remember_active_editor(editor)
+        else:
+            editor = self.active_code_editor()
         if editor:
+            self._remember_active_editor(editor)
             self.refresh_editor_breakpoint_markers(editor)
             self.refresh_editor_execution_marker(editor)
         if hasattr(self, "find_bar") and self.find_bar.isVisible():
