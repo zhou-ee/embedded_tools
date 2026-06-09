@@ -4,6 +4,15 @@ import subprocess
 import shutil
 from PyQt6.QtCore import QThread, pyqtSignal
 
+try:
+    from pyocd.core.helpers import ConnectHelper
+    from pyocd.flash.file_programmer import FileProgrammer
+    PYOCD_AVAILABLE = True
+except Exception:
+    ConnectHelper = None
+    FileProgrammer = None
+    PYOCD_AVAILABLE = False
+
 
 class FlashWorker(QThread):
     log_signal = pyqtSignal(str)
@@ -83,33 +92,97 @@ class FlashWorker(QThread):
             self.finished_signal.emit(False)
 
     def _run_pyocd_flash(self):
+        if PYOCD_AVAILABLE:
+            self._run_pyocd_flash_library()
+            return
+        self._run_pyocd_flash_cli()
+
+    def _run_pyocd_flash_library(self):
+        target_type = self.backend_config.get("target_type")
+        session = None
+        try:
+            self.log_signal.emit(f"<br><span style='color: #e5c07b; font-weight: bold;'>--- PyOCD Flashing ({self.flash_mode}) ---</span><br>")
+            session = ConnectHelper.session_with_chosen_probe(
+                blocking=False,
+                return_first=True,
+                target_override=target_type if (target_type and target_type.strip()) else None,
+                options={
+                    "connect_mode": "attach",
+                    "resume_on_disconnect": False,
+                    "frequency": 4000000,
+                },
+            )
+            if session is None:
+                self.log_signal.emit("<span style='color: #e06c75;'>[Error] No debug probe available for pyocd.</span><br>")
+                self.finished_signal.emit(False)
+                return
+            if not getattr(session, "is_open", False):
+                session.open()
+
+            target = getattr(session, "target", None)
+            if target is None:
+                self.log_signal.emit("<span style='color: #e06c75;'>[Error] PyOCD session has no target.</span><br>")
+                self.finished_signal.emit(False)
+                return
+
+            mode = self.flash_mode.lower()
+            if "erase" in mode:
+                self.log_signal.emit("<span style='color: #61afef;'>&gt; target.mass_erase()</span><br>")
+                target.mass_erase()
+                self.finished_signal.emit(True)
+                return
+
+            no_reset = "program" in mode
+            chip_erase = "auto"
+            self.log_signal.emit(
+                f"<span style='color: #61afef;'>&gt; FileProgrammer(chip_erase={chip_erase!r}, no_reset={no_reset!r}).program(...)</span><br>"
+            )
+            programmer = FileProgrammer(
+                session,
+                chip_erase=chip_erase,
+                no_reset=no_reset,
+            )
+            programmer.program(self.elf_file)
+            if "run" in mode:
+                try:
+                    if hasattr(target, "reset"):
+                        target.reset()
+                except Exception:
+                    pass
+            self.finished_signal.emit(True)
+        except Exception as e:
+            self.log_signal.emit(f"<br><span style='color: #e06c75;'>[Exception] {str(e)}</span><br>")
+            self.finished_signal.emit(False)
+        finally:
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    pass
+
+    def _run_pyocd_flash_cli(self):
         pyocd_exe = shutil.which("pyocd")
-        use_module_call = False
         if not pyocd_exe:
-            pyocd_exe = sys.executable
-            use_module_call = True
+            self.log_signal.emit("<span style='color: #e06c75;'>[Error] pyocd module/CLI not available.</span><br>")
+            self.finished_signal.emit(False)
+            return
 
         target_type = self.backend_config.get("target_type")
-        
-        # 准备指令：擦除模式使用 pyocd erase，烧录模式使用 pyocd flash。
+
         subcmd = "erase" if "Erase" in self.flash_mode else "flash"
-        cmd = [pyocd_exe, "-m", "pyocd", subcmd] if use_module_call else [pyocd_exe, subcmd]
+        cmd = [pyocd_exe, subcmd]
         if target_type and target_type.strip():
             cmd.extend(["-t", target_type])
-        
+
         if "Erase" in self.flash_mode:
             cmd.append("--chip")
         else:
             cmd.extend([self.elf_file, "--erase", "sector", "--frequency", "4000000"])
-            
+
         self.log_signal.emit(f"<br><span style='color: #e5c07b; font-weight: bold;'>--- PyOCD Flashing ({self.flash_mode}) ---</span><br>")
         self.log_signal.emit(f"<span style='color: #61afef;'>&gt; {' '.join(cmd)}</span><br>")
 
         try:
-            exe_path = shutil.which(cmd[0])
-            if exe_path:
-                cmd[0] = exe_path
-
             process = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding='utf-8', errors='replace',

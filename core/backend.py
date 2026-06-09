@@ -12,8 +12,11 @@ try:
     from pyocd.core.helpers import ConnectHelper
     from pyocd.core.exceptions import TransferError, TransferTimeoutError
     PYOCD_AVAILABLE = True
-except ImportError:
+    PYOCD_IMPORT_ERROR = ""
+except Exception as exc:
+    ConnectHelper = None
     PYOCD_AVAILABLE = False
+    PYOCD_IMPORT_ERROR = str(exc)
     TransferError = Exception
     TransferTimeoutError = Exception
 
@@ -83,36 +86,21 @@ class PyOCDBackend:
         self.target = None
 
         self.objcopy = shutil.which("arm-none-eabi-objcopy") or shutil.which("objcopy")
-        self.pyocd_exe = shutil.which("pyocd")
-        self.use_module_call = False
-        if not self.pyocd_exe:
-            self.pyocd_exe = sys.executable
-            self.use_module_call = True
 
     def probe_check(self):
         if not PYOCD_AVAILABLE:
             return False
         try:
-            cmd = [self.pyocd_exe, "-m", "pyocd", "list"] if self.use_module_call else [self.pyocd_exe, "list"]
-            startupinfo = subprocess.STARTUPINFO() if os.name == 'nt' else None
-            if startupinfo: startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-
-            process = subprocess.run(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, startupinfo=startupinfo,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-                timeout=3
-            )
-            out = process.stdout.lower()
-            if "no available debug probes" in out or "0 probes" in out:
-                return False
-            return True
+            return bool(ConnectHelper.get_all_connected_probes(blocking=False))
         except Exception:
             return False
 
     def connect(self, mode="attach"):
         if not PYOCD_AVAILABLE:
-            raise ImportError("pyocd is not installed in the current environment.")
+            message = "pyocd is not available in the current environment."
+            if PYOCD_IMPORT_ERROR:
+                message += f" ({PYOCD_IMPORT_ERROR})"
+            raise ImportError(message)
         if self.session and self.session.is_open:
             return True
         try:

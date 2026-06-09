@@ -6,30 +6,27 @@ import shlex
 import html
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from core.runtime_paths import get_app_root_dir, get_source_root_dir
+
 
 def get_base_path():
-    if getattr(sys, 'frozen', False):
-        return sys._MEIPASS
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return str(get_app_root_dir())
 
 
 BASE_DIR = get_base_path()
 
 
 def find_tools_dir():
-    # 1. 本地 embedded_tool/tools
-    local_tools = os.path.join(BASE_DIR, "tools")
-    if os.path.exists(local_tools):
-        return local_tools
-    # 2. 兄弟目录 arm_build/tools
-    sibling_tools = os.path.join(os.path.dirname(BASE_DIR), "arm_build", "tools")
-    if os.path.exists(sibling_tools):
-        return sibling_tools
-    # 3. 父目录 tools
-    parent_tools = os.path.join(os.path.dirname(BASE_DIR), "tools")
-    if os.path.exists(parent_tools):
-        return parent_tools
-    return local_tools
+    candidates = [
+        os.path.join(str(get_app_root_dir()), "tools"),
+        os.path.join(str(get_source_root_dir()), "tools"),
+        os.path.join(str(get_source_root_dir().parent), "tools"),
+        os.path.join(str(get_app_root_dir().parent), "tools"),
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return candidates[0]
 
 
 TOOLS_DIR = find_tools_dir()
@@ -72,14 +69,14 @@ class BuildWorker(QThread):
         process = subprocess.Popen(
             cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True, encoding='utf-8', errors='replace',
-            creationflags=0x08000000 if os.name == 'nt' else 0
+            text=True, encoding="utf-8", errors="replace",
+            creationflags=0x08000000 if os.name == "nt" else 0
         )
         for line in process.stdout:
-            line_html = html.escape(line.rstrip("\n")).replace(' ', '&nbsp;') + '<br>'
-            if 'error' in line.lower():
+            line_html = html.escape(line.rstrip("\n")).replace(" ", "&nbsp;") + "<br>"
+            if "error" in line.lower():
                 line_html = f"<span style='color: #e06c75;'>{line_html}</span>"
-            elif 'warning' in line.lower():
+            elif "warning" in line.lower():
                 line_html = f"<span style='color: #d19a66;'>{line_html}</span>"
             self.log_signal.emit(line_html)
         process.wait()
@@ -127,7 +124,7 @@ set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 set(CMAKE_OBJCOPY arm-none-eabi-objcopy)
 set(CMAKE_SIZE arm-none-eabi-size)
 """
-        with open(toolchain_path, "w", encoding='utf-8') as f:
+        with open(toolchain_path, "w", encoding="utf-8") as f:
             f.write(content.strip())
         return toolchain_path
 
@@ -144,7 +141,8 @@ set(CMAKE_SIZE arm-none-eabi-size)
         try:
             env = os.environ.copy()
             env["PATH"] = os.pathsep.join(
-                [CMAKE_BIN, NINJA_BIN, ARM_GCC_BIN, env.get("PATH", "")])
+                [CMAKE_BIN, NINJA_BIN, ARM_GCC_BIN, env.get("PATH", "")]
+            )
 
             if self.do_clean and os.path.exists(self.build_dir):
                 self.log_signal.emit("<span style='color: #98c379;'>Cleaning build directory...</span><br>")

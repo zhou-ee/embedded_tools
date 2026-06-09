@@ -37,6 +37,7 @@ from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor, create
 from ui.docking import DebugDropOverlay
 from ui.pyocd_targets import PyOCDTargetDialog
 from ui.search_dialog import GlobalSearchDialog
+from core.runtime_paths import get_user_config_dir
 
 
 class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin, EditorPaneMixin, DebugPaneMixin, ToolWindowMixin, QMainWindow):
@@ -98,11 +99,12 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
         self.current_scope_freq = 50
         self.scope_session_id = 0
 
-        # 用户配置参数保存路径
-        self.global_cfg_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "user_configs")
+        self.global_cfg_dir = str(get_user_config_dir())
         if not os.path.exists(self.global_cfg_dir):
-            try: os.makedirs(self.global_cfg_dir)
-            except: pass
+            try:
+                os.makedirs(self.global_cfg_dir, exist_ok=True)
+            except Exception:
+                pass
 
         self.scope_poll_timer = QTimer()
         self.scope_poll_timer.timeout.connect(self.poll_scope_cmds)
