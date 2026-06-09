@@ -92,8 +92,8 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
         self.tool_floating_dialogs = []
         self._tool_window_drag = None
 
-        self.scope_data_queue = multiprocessing.Queue()
-        self.scope_cmd_queue = multiprocessing.Queue()
+        self.scope_data_queue = None
+        self.scope_cmd_queue = None
         self.scope_process = None
         self.scope_symbols = []
         self.current_scope_freq = 50

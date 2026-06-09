@@ -7,18 +7,40 @@ import time
 import socket
 import re
 
-# 陷阱式导入，防止没有安装 pyocd 的环境导致整个应用闪退
-try:
-    from pyocd.core.helpers import ConnectHelper
-    from pyocd.core.exceptions import TransferError, TransferTimeoutError
-    PYOCD_AVAILABLE = True
-    PYOCD_IMPORT_ERROR = ""
-except Exception as exc:
-    ConnectHelper = None
-    PYOCD_AVAILABLE = False
-    PYOCD_IMPORT_ERROR = str(exc)
-    TransferError = Exception
-    TransferTimeoutError = Exception
+# pyOCD loads on first use so startup stays light and missing pyOCD cannot crash the app.
+ConnectHelper = None
+TransferError = Exception
+TransferTimeoutError = Exception
+PYOCD_AVAILABLE = None
+PYOCD_IMPORT_ERROR = ""
+
+
+def ensure_pyocd_loaded():
+    global ConnectHelper, TransferError, TransferTimeoutError
+    global PYOCD_AVAILABLE, PYOCD_IMPORT_ERROR
+
+    if PYOCD_AVAILABLE is not None:
+        return PYOCD_AVAILABLE
+
+    try:
+        from pyocd.core.helpers import ConnectHelper as _ConnectHelper
+        from pyocd.core.exceptions import (
+            TransferError as _TransferError,
+            TransferTimeoutError as _TransferTimeoutError,
+        )
+        ConnectHelper = _ConnectHelper
+        TransferError = _TransferError
+        TransferTimeoutError = _TransferTimeoutError
+        PYOCD_AVAILABLE = True
+        PYOCD_IMPORT_ERROR = ""
+    except Exception as exc:
+        ConnectHelper = None
+        TransferError = Exception
+        TransferTimeoutError = Exception
+        PYOCD_AVAILABLE = False
+        PYOCD_IMPORT_ERROR = str(exc)
+
+    return PYOCD_AVAILABLE
 
 logging.getLogger("pyocd").setLevel(logging.WARNING)
 
@@ -88,7 +110,7 @@ class PyOCDBackend:
         self.objcopy = shutil.which("arm-none-eabi-objcopy") or shutil.which("objcopy")
 
     def probe_check(self):
-        if not PYOCD_AVAILABLE:
+        if not ensure_pyocd_loaded():
             return False
         try:
             return bool(ConnectHelper.get_all_connected_probes(blocking=False))
@@ -96,7 +118,7 @@ class PyOCDBackend:
             return False
 
     def connect(self, mode="attach"):
-        if not PYOCD_AVAILABLE:
+        if not ensure_pyocd_loaded():
             message = "pyocd is not available in the current environment."
             if PYOCD_IMPORT_ERROR:
                 message += f" ({PYOCD_IMPORT_ERROR})"

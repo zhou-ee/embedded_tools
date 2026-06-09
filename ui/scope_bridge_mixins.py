@@ -65,6 +65,8 @@ class ScopeBridgeMixin:
         QTimer.singleShot(150, lambda sid=session_id: self._sync_scope_window(sid))
 
     def poll_scope_cmds(self):
+        if self.scope_cmd_queue is None:
+            return
         while True:
             try:
                 msg = self.scope_cmd_queue.get_nowait()
@@ -157,6 +159,8 @@ class ScopeBridgeMixin:
         self.statusBar().showMessage("Cleared scope variables", 3000)
 
     def _push_scope_symbols(self, session_id=None):
+        if self.scope_data_queue is None:
+            return
         if session_id is None:
             session_id = self.scope_session_id
         sym_dict = {

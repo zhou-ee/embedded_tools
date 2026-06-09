@@ -4,14 +4,29 @@ import subprocess
 import shutil
 from PyQt6.QtCore import QThread, pyqtSignal
 
-try:
-    from pyocd.core.helpers import ConnectHelper
-    from pyocd.flash.file_programmer import FileProgrammer
-    PYOCD_AVAILABLE = True
-except Exception:
-    ConnectHelper = None
-    FileProgrammer = None
-    PYOCD_AVAILABLE = False
+ConnectHelper = None
+FileProgrammer = None
+PYOCD_AVAILABLE = None
+
+
+def ensure_pyocd_flash_api_loaded():
+    global ConnectHelper, FileProgrammer, PYOCD_AVAILABLE
+
+    if PYOCD_AVAILABLE is not None:
+        return PYOCD_AVAILABLE
+
+    try:
+        from pyocd.core.helpers import ConnectHelper as _ConnectHelper
+        from pyocd.flash.file_programmer import FileProgrammer as _FileProgrammer
+        ConnectHelper = _ConnectHelper
+        FileProgrammer = _FileProgrammer
+        PYOCD_AVAILABLE = True
+    except Exception:
+        ConnectHelper = None
+        FileProgrammer = None
+        PYOCD_AVAILABLE = False
+
+    return PYOCD_AVAILABLE
 
 
 class FlashWorker(QThread):
@@ -92,7 +107,7 @@ class FlashWorker(QThread):
             self.finished_signal.emit(False)
 
     def _run_pyocd_flash(self):
-        if PYOCD_AVAILABLE:
+        if ensure_pyocd_flash_api_loaded():
             self._run_pyocd_flash_library()
             return
         self._run_pyocd_flash_cli()

@@ -38,10 +38,26 @@ from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor, create
 class ProjectConfigMixin:
     # ----------------- 路径与环境自动探测 -----------------
     def auto_detect_openocd(self):
-        for root, dirs, files in os.walk(TOOLS_DIR):
-            for file in files:
-                if file.lower() == "openocd.exe":
-                    return os.path.join(root, file)
+        candidates = [
+            os.path.join(TOOLS_DIR, "openocd_pkg", "bin", "openocd.exe"),
+            os.path.join(TOOLS_DIR, "openocd", "bin", "openocd.exe"),
+            os.path.join(TOOLS_DIR, "OpenOCD", "bin", "openocd.exe"),
+            os.path.join(TOOLS_DIR, "bin", "openocd.exe"),
+        ]
+        for path in candidates:
+            if os.path.isfile(path):
+                return os.path.normpath(path)
+
+        if os.path.isdir(TOOLS_DIR):
+            openocd_roots = [
+                os.path.join(TOOLS_DIR, name)
+                for name in os.listdir(TOOLS_DIR)
+                if "openocd" in name.lower()
+            ]
+            for search_root in openocd_roots:
+                for root, dirs, files in os.walk(search_root):
+                    if any(file.lower() == "openocd.exe" for file in files):
+                        return os.path.normpath(os.path.join(root, "openocd.exe"))
         return shutil.which("openocd") or ""
 
     def scan_cfg_files(self):

@@ -84,6 +84,8 @@ class SourceBootstrapMixin:
         return False
 
     def _drain_queue(self, q, max_items=5000):
+        if q is None:
+            return
         for _ in range(max_items):
             try:
                 q.get_nowait()
@@ -130,7 +132,8 @@ class SourceBootstrapMixin:
         if not self.scope_process or not self.scope_process.is_alive():
             return
         self._push_scope_symbols(session_id)
-        self.scope_data_queue.put(('THEME', int(session_id), self.is_dark_mode))
+        if self.scope_data_queue is not None:
+            self.scope_data_queue.put(('THEME', int(session_id), self.is_dark_mode))
 
     def _invalidate_scope_session(self):
         self.scope_session_id = self._next_scope_session_id()

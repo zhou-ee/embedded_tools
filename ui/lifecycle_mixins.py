@@ -61,7 +61,7 @@ class LifecycleMixin:
         for editor in self.iter_open_editors():
             if hasattr(editor, "refresh_theme"):
                 editor.refresh_theme()
-        if self.scope_process and self.scope_process.is_alive():
+        if self.scope_process and self.scope_process.is_alive() and self.scope_data_queue is not None:
             self.scope_data_queue.put(('THEME', int(self.scope_session_id), self.is_dark_mode))
 
     def closeEvent(self, e):
