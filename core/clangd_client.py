@@ -53,6 +53,114 @@ def find_bundled_clangd():
     return shutil.which("clangd") or ""
 
 
+def find_compile_commands_dir(project_dir):
+    project = Path(os.path.normpath(str(project_dir or "")))
+    if not project.is_dir():
+        return ""
+    candidates = [
+        project / "build" / "compile_commands.json",
+        project / "cmake-build-debug-stm32" / "compile_commands.json",
+    ]
+    for child in project.iterdir():
+        if child.is_dir() and (
+            child.name.lower().startswith("cmake-build")
+            or child.name.lower().startswith("build")
+        ):
+            candidates.append(child / "compile_commands.json")
+    existing = [candidate for candidate in candidates if candidate.exists()]
+    if not existing:
+        return ""
+    latest = max(existing, key=lambda path: path.stat().st_mtime)
+    return str(latest.parent)
+
+
+def _clang_arg_path(path):
+    return os.path.normpath(str(path)).replace("\\", "/")
+
+
+def _first_command_token(command):
+    text = str(command or "").strip()
+    if not text:
+        return ""
+    quote = text[0] if text[0] in {"'", '"'} else ""
+    if quote:
+        end = text.find(quote, 1)
+        return text[1:end] if end > 1 else text.strip(quote)
+    return text.split(maxsplit=1)[0]
+
+
+def _compiler_from_compile_entry(entry):
+    if not isinstance(entry, dict):
+        return ""
+    arguments = entry.get("arguments")
+    if isinstance(arguments, list) and arguments:
+        compiler = str(arguments[0] or "").strip()
+    else:
+        compiler = _first_command_token(entry.get("command", ""))
+    compiler = compiler.strip('"\'')
+    if not compiler:
+        return ""
+    name = os.path.basename(compiler).lower()
+    if not any(token in name for token in ("gcc", "g++", "clang", "clang++")):
+        return ""
+    return os.path.normpath(compiler)
+
+
+def _compile_database_compilers(compile_commands_dir):
+    path = os.path.join(str(compile_commands_dir or ""), "compile_commands.json")
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            entries = json.load(handle)
+    except Exception:
+        return []
+    compilers = []
+    seen = set()
+    for entry in entries if isinstance(entries, list) else []:
+        compiler = _compiler_from_compile_entry(entry)
+        if not compiler:
+            continue
+        key = os.path.normcase(os.path.abspath(compiler))
+        if key in seen:
+            continue
+        seen.add(key)
+        if os.path.exists(compiler):
+            compilers.append(compiler)
+    return compilers
+
+
+def _bundled_arm_compilers():
+    exe_names = ["arm-none-eabi-g++.exe", "arm-none-eabi-gcc.exe"] if os.name == "nt" else [
+        "arm-none-eabi-g++", "arm-none-eabi-gcc"
+    ]
+    roots = [
+        get_app_root_dir() / "tools" / "gcc-arm-none-eabi" / "bin",
+        get_source_root_dir() / "tools" / "gcc-arm-none-eabi" / "bin",
+        get_source_root_dir().parent / "tools" / "gcc-arm-none-eabi" / "bin",
+        get_app_root_dir().parent / "tools" / "gcc-arm-none-eabi" / "bin",
+    ]
+    compilers = []
+    for root in roots:
+        for name in exe_names:
+            candidate = root / name
+            if candidate.exists():
+                compilers.append(str(candidate))
+    return compilers
+
+
+def find_clangd_query_drivers(compile_commands_dir=""):
+    drivers = []
+    seen = set()
+    for compiler in [*_compile_database_compilers(compile_commands_dir), *_bundled_arm_compilers()]:
+        key = os.path.normcase(os.path.abspath(compiler))
+        if key in seen:
+            continue
+        seen.add(key)
+        drivers.append(_clang_arg_path(compiler))
+    return drivers
+
+
 def _split_checks(checks):
     return [part.strip() for part in str(checks or "").split(",") if part.strip()]
 
@@ -109,7 +217,8 @@ class ClangdClient(QObject):
             self.status_message.emit("[clangd] clangd.exe not found.")
             return False
 
-        build_dir = os.path.join(project_dir, "build")
+        compile_commands_dir = find_compile_commands_dir(project_dir)
+        query_drivers = find_clangd_query_drivers(compile_commands_dir)
         args = [
             exe,
             "--background-index",
@@ -120,8 +229,10 @@ class ClangdClient(QObject):
             args.append("--clang-tidy")
         else:
             args.append("--clang-tidy=false")
-        if os.path.isdir(build_dir):
-            args.append(f"--compile-commands-dir={build_dir}")
+        if compile_commands_dir:
+            args.append(f"--compile-commands-dir={compile_commands_dir}")
+        if query_drivers:
+            args.append(f"--query-driver={','.join(query_drivers)}")
 
         try:
             env = os.environ.copy()
@@ -157,6 +268,8 @@ class ClangdClient(QObject):
         threading.Thread(target=self._stderr_loop, name="clangd-stderr", daemon=True).start()
         self._request_initialize()
         self.status_message.emit(f"[clangd] Started {os.path.basename(exe)}.")
+        if compile_commands_dir:
+            self.status_message.emit(f"[clangd] compile_commands: {compile_commands_dir}")
         return True
 
     def stop(self):

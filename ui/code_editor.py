@@ -1,17 +1,21 @@
 import re
 
-from PyQt6.QtCore import QPoint, QPointF, QRect, QRegularExpression, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, QPointF, QRect, QRegularExpression, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
-    QColor, QFont, QFontDatabase, QPainter, QPolygonF, QSyntaxHighlighter,
-    QTextCharFormat, QTextCursor, QTextFormat,
+    QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QPainter, QPolygonF, QSyntaxHighlighter,
+    QTextCharFormat, QTextCursor, QTextFormat, QTextLayout, QTextOption,
 )
-from PyQt6.QtWidgets import QApplication, QFrame, QPlainTextEdit, QTextEdit, QWidget
+from PyQt6.QtWidgets import (
+    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
+    QPlainTextEdit, QTextEdit, QVBoxLayout, QWidget
+)
 
 
 def create_code_font(point_size=10):
     preferred_families = ["JetBrains Mono", "Cascadia Mono", "Consolas", "Courier New"]
     available_families = set(QFontDatabase.families())
-    family = next((name for name in preferred_families if name in available_families), "monospace")
+    fallback = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+    family = next((name for name in preferred_families if name in available_families), fallback.family())
     font = QFont(family, point_size)
     font.setStyleHint(QFont.StyleHint.Monospace)
     font.setFixedPitch(True)
@@ -334,6 +338,325 @@ class LineNumberArea(QWidget):
         super().leaveEvent(event)
 
 
+class DiagnosticTooltipPopup(QFrame):
+    def __init__(self, owner=None):
+        flags = (
+            Qt.WindowType.ToolTip
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        super().__init__(owner, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setObjectName("DiagnosticTooltipPopup")
+
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+        self._max_text_width = 700
+        self._preview_lines = 2
+        self._last_has_elided = False
+
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(24)
+        shadow.setOffset(0, 8)
+        shadow.setColor(QColor(0, 0, 0, 120))
+        self.setGraphicsEffect(shadow)
+
+    def _clear_layout(self):
+        while self._layout.count():
+            item = self._layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def _style_for_theme(self, is_dark):
+        if is_dark:
+            return {
+                "frame": "background:#2f3542; border:1px solid #464f5f; border-radius:8px;",
+                "message_bg": "background:#2f3542; border-top-left-radius:8px; border-top-right-radius:8px;",
+                "message_solo_bg": "background:#2f3542; border-radius:8px;",
+                "action_bg": "background:#272d38; border-top:1px solid #3c4452; border-bottom-left-radius:8px; border-bottom-right-radius:8px;",
+                "text": "#d9dfeb",
+                "title": "#c5ccd8",
+                "muted": "#929dad",
+                "link": "#74a8ff",
+                "error": "#ff6b6b",
+                "warning": "#f2b86d",
+                "info": "#66c7d8",
+            }
+        return {
+            "frame": "background:#ffffff; border:1px solid #c7ced8; border-radius:8px;",
+            "message_bg": "background:#ffffff; border-top-left-radius:8px; border-top-right-radius:8px;",
+            "message_solo_bg": "background:#ffffff; border-radius:8px;",
+            "action_bg": "background:#f3f6fa; border-top:1px solid #d8dee8; border-bottom-left-radius:8px; border-bottom-right-radius:8px;",
+            "text": "#2f3540",
+            "title": "#4b5563",
+            "muted": "#6b7280",
+            "link": "#2563eb",
+            "error": "#dc2626",
+            "warning": "#b45309",
+            "info": "#0284c7",
+        }
+
+    def _severity_color(self, severity, palette):
+        severity = int(severity or 3)
+        if severity == 1:
+            return palette["error"]
+        if severity == 2:
+            return palette["warning"]
+        return palette["info"]
+
+    def _tooltip_font(self, point_size, bold=False):
+        app = QApplication.instance()
+        font = QFont(app.font() if app is not None else self.font())
+        font.setPointSize(int(point_size))
+        font.setBold(bool(bold))
+        return font
+
+    def _normalize_tooltip_text(self, text):
+        return re.sub(r"\s+", " ", str(text or "").strip())
+
+    def _wrapped_ranges(self, text, font, max_width, max_lines=None):
+        if not text:
+            return []
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout = QTextLayout(text, font)
+        layout.setTextOption(option)
+        ranges = []
+        layout.beginLayout()
+        try:
+            while True:
+                line = layout.createLine()
+                if not line.isValid():
+                    break
+                line.setLineWidth(max_width)
+                ranges.append((line.textStart(), line.textLength()))
+                if max_lines is not None and len(ranges) >= max_lines:
+                    break
+        finally:
+            layout.endLayout()
+        return ranges
+
+    def _elide_text_to_lines(self, text, font, max_lines):
+        text = self._normalize_tooltip_text(text)
+        if not text:
+            return "", False
+        max_lines = max(1, int(max_lines))
+        ranges = self._wrapped_ranges(text, font, self._max_text_width, max_lines + 1)
+        if len(ranges) <= max_lines:
+            return "\n".join(
+                text[start:start + length].strip()
+                for start, length in ranges
+                if text[start:start + length].strip()
+            ), False
+
+        metrics = QFontMetrics(font)
+        lines = [
+            text[start:start + length].strip()
+            for start, length in ranges[:max_lines - 1]
+        ]
+        last_start = ranges[max_lines - 1][0]
+        remainder = text[last_start:].strip()
+        lines.append(metrics.elidedText(remainder, Qt.TextElideMode.ElideRight, self._max_text_width))
+        return "\n".join(line for line in lines if line), True
+
+    def _diagnostic_title(self, diagnostic):
+        code = str(diagnostic.get("code", "") or "").strip()
+        source = str(diagnostic.get("source", "") or "").strip()
+        if source and code:
+            return f"{source}: {code}"
+        if source:
+            return source
+        if code:
+            return code
+        severity = int(diagnostic.get("severity", 3) or 3)
+        if severity == 1:
+            return "Error"
+        if severity == 2:
+            return "Warning"
+        return "Inspection"
+
+    def set_diagnostics(self, diagnostics, is_dark=True, expanded=False):
+        self._clear_layout()
+        self._last_has_elided = False
+        palette = self._style_for_theme(is_dark)
+        text_font = self._tooltip_font(9)
+        title_font = self._tooltip_font(8, bold=True)
+        action_font = self._tooltip_font(9)
+        shortcut_font = self._tooltip_font(8)
+        self.setStyleSheet(
+            f"""
+            QFrame#DiagnosticTooltipPopup {{{palette['frame']}}}
+            QWidget#DiagnosticTooltipMessage {{{palette['message_bg']}}}
+            QWidget#DiagnosticTooltipActions {{{palette['action_bg']}}}
+            QLabel#DiagnosticTooltipTitle {{
+                color: {palette['title']};
+                padding-bottom: 1px;
+            }}
+            QLabel#DiagnosticTooltipText {{
+                color: {palette['text']};
+            }}
+            QLabel#DiagnosticTooltipAction {{
+                color: {palette['link']};
+                padding-right: 10px;
+            }}
+            QLabel#DiagnosticTooltipShortcut {{
+                color: {palette['muted']};
+                padding-right: 18px;
+            }}
+            """
+        )
+
+        compact_limit = 2
+        expanded_limit = 8
+        all_diagnostics = list(diagnostics or [])
+        visible_diagnostics = all_diagnostics[:expanded_limit if expanded else compact_limit]
+        if not visible_diagnostics:
+            self.hide()
+            return
+
+        message_box = QWidget(self)
+        message_box.setObjectName("DiagnosticTooltipMessage")
+        message_layout = QHBoxLayout(message_box)
+        message_layout.setContentsMargins(12, 9, 12, 8)
+        message_layout.setSpacing(0)
+
+        message_column = QVBoxLayout()
+        message_column.setContentsMargins(0, 0, 0, 0)
+        message_column.setSpacing(7 if expanded else 5)
+        for diagnostic in visible_diagnostics:
+            message = str(diagnostic.get("message", "") or "").strip()
+            title_text = self._diagnostic_title(diagnostic)
+            display_source = message or title_text
+            if not display_source:
+                continue
+            if expanded:
+                display_text = self._normalize_tooltip_text(message or title_text)
+                was_elided = False
+            else:
+                display_text, was_elided = self._elide_text_to_lines(
+                    display_source,
+                    text_font,
+                    self._preview_lines,
+                )
+            self._last_has_elided = self._last_has_elided or was_elided
+
+            row = QWidget(message_box)
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(7)
+
+            marker = QLabel("!")
+            marker.setFixedSize(14, 14)
+            marker.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            marker_color = self._severity_color(diagnostic.get('severity', 3), palette)
+            marker.setStyleSheet(
+                f"color:{marker_color}; border:1px solid {marker_color}; "
+                "font-size:10px; font-weight:700; border-radius:7px;"
+            )
+            row_layout.addWidget(marker, 0, Qt.AlignmentFlag.AlignTop)
+
+            text_column = QVBoxLayout()
+            text_column.setContentsMargins(0, 0, 0, 0)
+            text_column.setSpacing(2)
+
+            if expanded:
+                title = QLabel(title_text)
+                title.setObjectName("DiagnosticTooltipTitle")
+                title.setFont(title_font)
+                title.setWordWrap(True)
+                title.setMaximumWidth(self._max_text_width)
+                title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                text_column.addWidget(title)
+
+            label = QLabel(display_text)
+            label.setObjectName("DiagnosticTooltipText")
+            label.setFont(text_font)
+            label.setWordWrap(bool(expanded))
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            label.setMaximumWidth(self._max_text_width)
+            text_column.addWidget(label)
+
+            row_layout.addLayout(text_column, 1)
+            message_column.addWidget(row)
+
+        message_layout.addLayout(message_column, 1)
+        self._layout.addWidget(message_box)
+
+        if len(all_diagnostics) > len(visible_diagnostics):
+            self._last_has_elided = True
+        if expanded or not self._last_has_elided:
+            message_box.setStyleSheet(
+                f"QWidget#DiagnosticTooltipMessage {{{palette['message_solo_bg']}}}"
+            )
+            self.adjustSize()
+            return
+
+        primary = visible_diagnostics[0]
+        actions = QWidget(self)
+        actions.setObjectName("DiagnosticTooltipActions")
+        actions_layout = QHBoxLayout(actions)
+        actions_layout.setContentsMargins(12, 6, 12, 7)
+        actions_layout.setSpacing(0)
+
+        severity_marker = QLabel("!")
+        severity_marker.setFixedSize(14, 14)
+        severity_marker.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        primary_color = self._severity_color(primary.get('severity', 3), palette)
+        severity_marker.setStyleSheet(
+            f"color:{primary_color}; border:1px solid {primary_color}; "
+            "border-radius:7px; font-size:10px; font-weight:700;"
+        )
+        actions_layout.addWidget(severity_marker)
+        actions_layout.addSpacing(7)
+
+        action = QLabel("Show full message")
+        action.setObjectName("DiagnosticTooltipAction")
+        action.setFont(action_font)
+        actions_layout.addWidget(action)
+
+        shortcut = QLabel("Alt+Enter")
+        shortcut.setObjectName("DiagnosticTooltipShortcut")
+        shortcut.setFont(shortcut_font)
+        actions_layout.addWidget(shortcut)
+
+        actions_layout.addStretch(1)
+
+        self._layout.addWidget(actions)
+        self.adjustSize()
+
+    def show_at(self, global_pos):
+        self.adjustSize()
+        pos = QPoint(global_pos.x() + 16, global_pos.y() + 18)
+        screen = QApplication.screenAt(global_pos) or QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            width = self.width()
+            height = self.height()
+            if pos.x() + width > available.right() - 8:
+                pos.setX(max(available.left() + 8, available.right() - width - 8))
+            if pos.y() + height > available.bottom() - 8:
+                pos.setY(max(available.top() + 8, global_pos.y() - height - 18))
+        self.move(pos)
+        self.show()
+        self.raise_()
+
+    def enterEvent(self, event):
+        owner = self.parent()
+        if owner is not None and hasattr(owner, "_cancel_diagnostic_tooltip_hide"):
+            owner._cancel_diagnostic_tooltip_hide()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        owner = self.parent()
+        if owner is not None and hasattr(owner, "_schedule_diagnostic_tooltip_hide"):
+            owner._schedule_diagnostic_tooltip_hide()
+        super().leaveEvent(event)
+
+
 class CodeEditor(QPlainTextEdit):
     sig_breakpoint_toggled = pyqtSignal(object, int)
     sig_jump_requested = pyqtSignal(object, str)
@@ -350,6 +673,19 @@ class CodeEditor(QPlainTextEdit):
         self.current_search_range = None
         self.diagnostic_ranges = []
         self._jump_hover_range = None
+        self.indent_size = 4
+        self._diagnostic_tooltip_key = None
+        self._diagnostic_tooltip_popup = None
+        self._diagnostic_tooltip_diagnostics = []
+        self._diagnostic_tooltip_global_pos = QPoint()
+        self._diagnostic_tooltip_expanded = False
+        self._diagnostic_hover_timer = QTimer(self)
+        self._diagnostic_hover_timer.setSingleShot(True)
+        self._diagnostic_hover_timer.timeout.connect(self._show_pending_diagnostic_tooltip)
+        self._diagnostic_hide_timer = QTimer(self)
+        self._diagnostic_hide_timer.setSingleShot(True)
+        self._diagnostic_hide_timer.timeout.connect(self.clear_diagnostic_tooltip)
+        self._pending_diagnostic_hover = None
         self._last_jump_document_position = None
         self._last_mouse_pos = QPoint()
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -403,9 +739,111 @@ class CodeEditor(QPlainTextEdit):
         self.setFont(font)
         self.document().setDefaultFont(font)
         self._apply_code_editor_stylesheet()
-        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
+        self._update_tab_stop_distance()
         self.update_line_number_area_width(0)
         self.highlight_current_line()
+
+    def _update_tab_stop_distance(self):
+        metrics = QFontMetricsF(self.document().defaultFont())
+        space_width = metrics.horizontalAdvance(" ")
+        if space_width <= 0:
+            space_width = QFontMetricsF(self.font()).horizontalAdvance(" ")
+        self.setTabStopDistance(max(1.0, space_width * self.indent_size))
+
+    def _line_visual_column(self, text):
+        column = 0
+        for char in text:
+            if char == "\t":
+                column += self.indent_size - (column % self.indent_size)
+            else:
+                column += 1
+        return column
+
+    def _cursor_visual_column(self, cursor=None):
+        cursor = cursor or self.textCursor()
+        block = cursor.block()
+        prefix = block.text()[:max(0, cursor.position() - block.position())]
+        return self._line_visual_column(prefix)
+
+    def _selected_blocks(self, cursor):
+        start = cursor.selectionStart()
+        end = cursor.selectionEnd()
+        start_block = self.document().findBlock(start)
+        end_block = self.document().findBlock(end)
+        if end > start and end == end_block.position() and end_block.previous().isValid():
+            end_block = end_block.previous()
+        blocks = []
+        block = start_block
+        while block.isValid():
+            blocks.append(block)
+            if block == end_block:
+                break
+            block = block.next()
+        return blocks
+
+    def _indent_selection(self, cursor):
+        blocks = self._selected_blocks(cursor)
+        if not blocks:
+            return
+        cursor.beginEditBlock()
+        try:
+            for block in reversed(blocks):
+                cursor.setPosition(block.position())
+                cursor.insertText(" " * self.indent_size)
+        finally:
+            cursor.endEditBlock()
+
+    def _unindent_selection(self, cursor):
+        blocks = self._selected_blocks(cursor)
+        if not blocks:
+            return
+        cursor.beginEditBlock()
+        try:
+            for block in reversed(blocks):
+                text = block.text()
+                remove_count = 0
+                if text.startswith("\t"):
+                    remove_count = 1
+                else:
+                    while remove_count < min(self.indent_size, len(text)) and text[remove_count] == " ":
+                        remove_count += 1
+                if remove_count:
+                    cursor.setPosition(block.position())
+                    cursor.setPosition(block.position() + remove_count, QTextCursor.MoveMode.KeepAnchor)
+                    cursor.removeSelectedText()
+        finally:
+            cursor.endEditBlock()
+
+    def insert_indent(self):
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            self._indent_selection(cursor)
+            return
+        column = self._cursor_visual_column(cursor)
+        spaces = self.indent_size - (column % self.indent_size)
+        cursor.insertText(" " * max(1, spaces))
+
+    def remove_indent(self):
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            self._unindent_selection(cursor)
+            return
+        block = cursor.block()
+        offset = cursor.position() - block.position()
+        text_before_cursor = block.text()[:offset]
+        if not text_before_cursor:
+            return
+        if text_before_cursor.endswith("\t"):
+            remove_count = 1
+        else:
+            remove_count = 0
+            index = len(text_before_cursor) - 1
+            while index >= 0 and text_before_cursor[index] == " " and remove_count < self.indent_size:
+                remove_count += 1
+                index -= 1
+        if remove_count:
+            cursor.setPosition(cursor.position() - remove_count, QTextCursor.MoveMode.KeepAnchor)
+            cursor.removeSelectedText()
 
     def set_breakpoint_markers(self, markers):
         self.breakpoint_markers = {
@@ -436,12 +874,15 @@ class CodeEditor(QPlainTextEdit):
         self.set_search_ranges([])
 
     def set_diagnostic_ranges(self, ranges):
+        self.clear_diagnostic_tooltip()
         self.diagnostic_ranges = [
             {
                 "start": int(item.get("start", 0)),
                 "length": max(1, int(item.get("length", 1))),
                 "severity": int(item.get("severity", 3) or 3),
                 "message": str(item.get("message", "") or ""),
+                "source": str(item.get("source", "") or ""),
+                "code": str(item.get("code", "") or ""),
             }
             for item in (ranges or [])
         ]
@@ -525,6 +966,7 @@ class CodeEditor(QPlainTextEdit):
             QRect(cr.left(), cr.top(), self.line_number_area_width(), cr.height()))
 
     def mousePressEvent(self, event):
+        self.clear_diagnostic_tooltip()
         if event.button() == Qt.MouseButton.XButton1:
             self.sig_navigation_requested.emit("back")
             event.accept()
@@ -547,9 +989,49 @@ class CodeEditor(QPlainTextEdit):
         self._last_mouse_pos = event.position().toPoint()
         modifiers = event.modifiers() | QApplication.keyboardModifiers()
         self.update_jump_hover(self._last_mouse_pos, modifiers)
+        self.schedule_diagnostic_tooltip(self._last_mouse_pos, event.globalPosition().toPoint())
         super().mouseMoveEvent(event)
 
     def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            modifiers = event.modifiers()
+            command_modifiers = (
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.AltModifier
+                | Qt.KeyboardModifier.MetaModifier
+            )
+            if not (modifiers & command_modifiers):
+                if event.key() == Qt.Key.Key_Backtab or modifiers & Qt.KeyboardModifier.ShiftModifier:
+                    self.remove_indent()
+                else:
+                    self.insert_indent()
+                event.accept()
+                return
+        if event.key() == Qt.Key.Key_Escape:
+            popup = self._diagnostic_tooltip_popup
+            if popup is not None and popup.isVisible():
+                self.clear_diagnostic_tooltip()
+                event.accept()
+                return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (
+            event.modifiers() & Qt.KeyboardModifier.AltModifier
+        ):
+            popup = self._diagnostic_tooltip_popup
+            if (
+                popup is not None
+                and popup.isVisible()
+                and self._diagnostic_tooltip_diagnostics
+            ):
+                self.show_diagnostic_tooltip(
+                    self._diagnostic_tooltip_diagnostics,
+                    self._diagnostic_tooltip_global_pos,
+                    expanded=True,
+                )
+                event.accept()
+                return
+            if self.show_diagnostic_tooltip_at_cursor(expanded=True):
+                event.accept()
+                return
         if event.key() == Qt.Key.Key_F12:
             cursor = self.textCursor()
             cursor.select(QTextCursor.SelectionType.WordUnderCursor)
@@ -570,13 +1052,16 @@ class CodeEditor(QPlainTextEdit):
 
     def leaveEvent(self, event):
         self.clear_jump_hover()
+        self._schedule_diagnostic_tooltip_hide()
         super().leaveEvent(event)
 
     def focusOutEvent(self, event):
         self.clear_jump_hover()
+        self._schedule_diagnostic_tooltip_hide()
         super().focusOutEvent(event)
 
     def wheelEvent(self, event):
+        self.clear_diagnostic_tooltip()
         modifiers = event.modifiers() | QApplication.keyboardModifiers()
         if modifiers & Qt.KeyboardModifier.ControlModifier:
             delta = event.angleDelta().y() or event.pixelDelta().y()
@@ -641,6 +1126,145 @@ class CodeEditor(QPlainTextEdit):
         self._jump_hover_range = None
         self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         self.highlight_current_line()
+
+    def _diagnostics_at_position(self, document_position):
+        if not self.diagnostic_ranges:
+            return []
+        document_limit = max(0, self.document().characterCount() - 1)
+        pos = max(0, min(int(document_position), document_limit))
+        candidates = (pos, max(0, pos - 1))
+        matches = []
+        seen = set()
+        for diagnostic in self.diagnostic_ranges[:1000]:
+            start = max(0, min(int(diagnostic.get("start", 0)), document_limit))
+            length = max(1, int(diagnostic.get("length", 1)))
+            end = min(start + length, document_limit)
+            if any(start <= candidate < max(start + 1, end) for candidate in candidates):
+                key = (
+                    start,
+                    length,
+                    int(diagnostic.get("severity", 3) or 3),
+                    diagnostic.get("message", ""),
+                    diagnostic.get("source", ""),
+                    diagnostic.get("code", ""),
+                )
+                if key not in seen:
+                    seen.add(key)
+                    matches.append(diagnostic)
+        return matches
+
+    def _ensure_diagnostic_tooltip_popup(self):
+        if self._diagnostic_tooltip_popup is None:
+            self._diagnostic_tooltip_popup = DiagnosticTooltipPopup(self)
+        return self._diagnostic_tooltip_popup
+
+    def _diagnostic_key(self, diagnostics):
+        return tuple(
+            (
+                int(item.get("start", 0)),
+                int(item.get("length", 1)),
+                int(item.get("severity", 3) or 3),
+                str(item.get("message", "") or ""),
+                str(item.get("source", "") or ""),
+                str(item.get("code", "") or ""),
+            )
+            for item in diagnostics[:6]
+        )
+
+    def schedule_diagnostic_tooltip(self, pos, global_pos):
+        if not self.viewport().rect().contains(pos):
+            self._pending_diagnostic_hover = None
+            self._diagnostic_hover_timer.stop()
+            self._schedule_diagnostic_tooltip_hide()
+            return
+        cursor = self.cursorForPosition(pos)
+        diagnostics = self._diagnostics_at_position(cursor.position())
+        if not diagnostics:
+            self._pending_diagnostic_hover = None
+            self._diagnostic_hover_timer.stop()
+            self._schedule_diagnostic_tooltip_hide()
+            return
+        key = self._diagnostic_key(diagnostics)
+        if self._diagnostic_tooltip_key == key:
+            popup = self._diagnostic_tooltip_popup
+            if popup is not None and popup.isVisible():
+                self._cancel_diagnostic_tooltip_hide()
+            return
+        self._pending_diagnostic_hover = {
+            "pos": QPoint(pos),
+            "global_pos": QPoint(global_pos),
+            "key": key,
+        }
+        self._diagnostic_hover_timer.start(650)
+
+    def _show_pending_diagnostic_tooltip(self):
+        pending = self._pending_diagnostic_hover
+        if not pending:
+            return
+        pos = pending.get("pos", QPoint())
+        if not self.viewport().rect().contains(pos):
+            self._schedule_diagnostic_tooltip_hide()
+            return
+        cursor = self.cursorForPosition(pos)
+        diagnostics = self._diagnostics_at_position(cursor.position())
+        if not diagnostics or self._diagnostic_key(diagnostics) != pending.get("key"):
+            self._schedule_diagnostic_tooltip_hide()
+            return
+        self.show_diagnostic_tooltip(diagnostics, pending.get("global_pos", self.mapToGlobal(pos)))
+
+    def show_diagnostic_tooltip(self, diagnostics, global_pos, expanded=False):
+        if not diagnostics:
+            return False
+        key = self._diagnostic_key(diagnostics)
+        self._diagnostic_tooltip_key = key
+        self._diagnostic_tooltip_diagnostics = list(diagnostics or [])
+        self._diagnostic_tooltip_global_pos = QPoint(global_pos)
+        self._diagnostic_tooltip_expanded = bool(expanded)
+        self._cancel_diagnostic_tooltip_hide()
+        popup = self._ensure_diagnostic_tooltip_popup()
+        popup.set_diagnostics(diagnostics, self.is_dark_mode(), expanded=expanded)
+        popup.show_at(global_pos)
+        return True
+
+    def show_diagnostic_tooltip_at_cursor(self, expanded=False):
+        cursor = self.textCursor()
+        diagnostics = self._diagnostics_at_position(cursor.position())
+        if not diagnostics:
+            block = cursor.block()
+            block_start = block.position() if block.isValid() else cursor.position()
+            block_end = block_start + max(0, len(block.text()))
+            diagnostics = [
+                diagnostic for diagnostic in self.diagnostic_ranges[:1000]
+                if int(diagnostic.get("start", 0)) <= block_end
+                and int(diagnostic.get("start", 0)) + int(diagnostic.get("length", 1)) >= block_start
+            ]
+        if not diagnostics:
+            return False
+        rect = self.cursorRect(cursor)
+        global_pos = self.viewport().mapToGlobal(rect.bottomRight())
+        return self.show_diagnostic_tooltip(diagnostics, global_pos, expanded=expanded)
+
+    def _schedule_diagnostic_tooltip_hide(self):
+        self._diagnostic_hover_timer.stop()
+        self._pending_diagnostic_hover = None
+        self._diagnostic_hide_timer.start(1500)
+
+    def _cancel_diagnostic_tooltip_hide(self):
+        self._diagnostic_hide_timer.stop()
+
+    def clear_diagnostic_tooltip(self):
+        self._diagnostic_hover_timer.stop()
+        self._diagnostic_hide_timer.stop()
+        self._pending_diagnostic_hover = None
+        popup = self._diagnostic_tooltip_popup
+        if self._diagnostic_tooltip_key is None and not (popup and popup.isVisible()):
+            return
+        self._diagnostic_tooltip_key = None
+        self._diagnostic_tooltip_diagnostics = []
+        self._diagnostic_tooltip_global_pos = QPoint()
+        self._diagnostic_tooltip_expanded = False
+        if popup is not None:
+            popup.hide()
 
     def word_under_cursor(self):
         cursor = self.textCursor()

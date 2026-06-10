@@ -278,6 +278,9 @@ class ClangdIntegrationMixin:
             range_obj = diagnostic.get("range") or {}
             start = range_obj.get("start") or {}
             end = range_obj.get("end") or {}
+            code = diagnostic.get("code", "")
+            if isinstance(code, dict):
+                code = code.get("value", "") or code.get("target", "")
             start_pos = self._lsp_line_char_to_offset(
                 editor, start.get("line", 0), start.get("character", 0)
             )
@@ -289,6 +292,8 @@ class ClangdIntegrationMixin:
                 "length": max(1, end_pos - start_pos),
                 "severity": int(diagnostic.get("severity", 3) or 3),
                 "message": str(diagnostic.get("message", "") or ""),
+                "source": str(diagnostic.get("source", "") or ""),
+                "code": str(code or ""),
             })
         return decoded
 
