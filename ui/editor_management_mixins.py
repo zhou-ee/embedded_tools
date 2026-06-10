@@ -164,11 +164,51 @@ class EditorManagementMixin:
                 self.terminal_panel.set_working_directory(self.project_dir)
             
             self.scan_cfg_files()
+            self.save_app_preset_settings()
 
             # 如果检测到 build 下有编译好的 elf，自动加载图纸
             elf_file = self.get_latest_elf()
             if elf_file:
                 self.load_elf_symbols(elf_file)
+
+    def open_project_folder(self, folder):
+        folder = os.path.normpath(str(folder or "").strip())
+        if not folder or not os.path.isdir(folder):
+            return False
+
+        self.project_dir = folder
+        self.elf_parser = None
+        self.current_firmware_path = None
+        self._source_resolve_cache = {}
+        self._symbol_filter_cache = []
+        self.svd_file_path = ""
+        self.svd_parser = None
+        if hasattr(self, "svd_panel"):
+            self.svd_panel.set_empty_state("Select an SVD file to populate the register tree.")
+        self.clear_execution_location()
+        self.all_symbols = []
+        self.symbol_lookup = {}
+        self.filter_symbols("")
+        self.restore_breakpoints([])
+
+        user_cfg_dir = os.path.join(self.project_dir, "user_configs")
+        if not os.path.exists(user_cfg_dir):
+            try: os.makedirs(user_cfg_dir)
+            except: pass
+
+        self.lbl_title.setText(f" {os.path.basename(folder)} ")
+        self.file_model.setRootPath(self.project_dir)
+        self.tree_files.setRootIndex(self.file_model.index(self.project_dir))
+        if hasattr(self, "terminal_panel"):
+            self.terminal_panel.set_working_directory(self.project_dir)
+
+        self.scan_cfg_files()
+        self.save_app_preset_settings()
+
+        elf_file = self.get_latest_elf()
+        if elf_file:
+            self.load_elf_symbols(elf_file)
+        return True
 
     def on_file_double_clicked(self, index):
         path = self.file_model.filePath(index)

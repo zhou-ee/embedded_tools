@@ -156,6 +156,7 @@ class SourceUiMixin:
 
         self.cb_build_type = QComboBox()
         self.cb_build_type.addItems(["Debug", "Release", "MinSizeRel"])
+        self.cb_build_type.currentTextChanged.connect(self.save_project_settings)
         row1.addWidget(self.cb_build_type)
 
         self.btn_build = self._make_top_icon_button(

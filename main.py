@@ -7,11 +7,20 @@ base_dir = os.path.dirname(os.path.abspath(__file__))
 if base_dir not in sys.path:
     sys.path.insert(0, base_dir)
 
-from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import Qt
-from ui.window import DebuggerWindow
-
 if __name__ == '__main__':
+    multiprocessing.freeze_support()
+
+    if "--flash-helper" in sys.argv:
+        from workers.flasher import run_pyocd_flash_helper
+
+        index = sys.argv.index("--flash-helper")
+        payload = sys.argv[index + 1] if index + 1 < len(sys.argv) else ""
+        sys.exit(run_pyocd_flash_helper(payload))
+
+    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtCore import Qt
+    from ui.window import DebuggerWindow
+
     # Windows 多进程必备，防止无限递归生成子进程
     multiprocessing.freeze_support()
 

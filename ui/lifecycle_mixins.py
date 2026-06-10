@@ -45,6 +45,19 @@ class LifecycleMixin:
             self.set_editor_font_size(int(s.value("editor_font_size", self.editor_font_size)), save=False)
         except (TypeError, ValueError):
             self.set_editor_font_size(10, save=False)
+        preset = self.load_app_preset_settings() if hasattr(self, "load_app_preset_settings") else {}
+        last_project = str(preset.get("last_project_dir", "") or "").strip() if isinstance(preset, dict) else ""
+        if last_project and os.path.isdir(last_project) and hasattr(self, "open_project_folder"):
+            self.open_project_folder(last_project)
+            return
+        if hasattr(self, "scan_cfg_files"):
+            self.scan_cfg_files()
+        if preset and hasattr(self, "apply_preset_settings"):
+            self._settings_loading = True
+            try:
+                self.apply_preset_settings(preset)
+            finally:
+                self._settings_loading = False
 
     def showEvent(self, event):
         super().showEvent(event)

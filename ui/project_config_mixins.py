@@ -34,9 +34,106 @@ from ui.docking import DebugDropOverlay
 from ui.pyocd_targets import PyOCDTargetDialog
 from ui.search_dialog import GlobalSearchDialog
 from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor, create_code_font
+from core.runtime_paths import get_app_settings_path
 
 class ProjectConfigMixin:
     # ----------------- 路径与环境自动探测 -----------------
+    def _read_json_settings(self, path):
+        for candidate in (path, f"{path}.bak"):
+            if not candidate or not os.path.exists(candidate):
+                continue
+            try:
+                with open(candidate, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                return data if isinstance(data, dict) else {}
+            except Exception:
+                continue
+        return {}
+
+    def _write_json_settings(self, path, data):
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        tmp_path = f"{path}.tmp"
+        bak_path = f"{path}.bak"
+        with open(tmp_path, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(path):
+            try:
+                shutil.copy2(path, bak_path)
+            except Exception:
+                pass
+        os.replace(tmp_path, path)
+
+    def app_settings_path(self):
+        return str(get_app_settings_path())
+
+    def collect_preset_settings(self):
+        return {
+            "last_project_dir": self.project_dir,
+            "cfg_path": self.cb_cfg_file.currentData(),
+            "flash_mode": self.cb_flash_mode.currentText(),
+            "cmake_options": self.le_cmake_opts.text(),
+            "backend_type": self.cb_backend.currentText(),
+            "target_type": self.target_type,
+            "svd_path": self.svd_file_path,
+            "build_type": self.cb_build_type.currentText(),
+        }
+
+    def save_app_preset_settings(self):
+        if self._settings_loading:
+            return
+        try:
+            self._write_json_settings(self.app_settings_path(), self.collect_preset_settings())
+        except Exception:
+            pass
+
+    def load_app_preset_settings(self):
+        return self._read_json_settings(self.app_settings_path())
+
+    def apply_preset_settings(self, data):
+        if not isinstance(data, dict):
+            return
+        backend_name = str(data.get("backend_type", "") or "")
+        if backend_name and self.cb_backend.findText(backend_name) != -1:
+            self.cb_backend.setCurrentText(backend_name)
+        flash_mode = str(data.get("flash_mode", "") or "")
+        if flash_mode and self.cb_flash_mode.findText(flash_mode) != -1:
+            self.cb_flash_mode.setCurrentText(flash_mode)
+        build_type = str(data.get("build_type", "") or "")
+        if build_type and self.cb_build_type.findText(build_type) != -1:
+            self.cb_build_type.setCurrentText(build_type)
+        self.le_cmake_opts.setText(str(data.get("cmake_options", "") or ""))
+        target_type = data.get("target_type", self.target_type)
+        if target_type is not None:
+            self.target_type = str(target_type).strip()
+            display = self.target_type if self.target_type else "Auto"
+            self.btn_target.setText(f"Target: {display}")
+        self.svd_file_path = str(data.get("svd_path", "") or "").strip()
+        self.select_cfg_preset_path(data.get("cfg_path"))
+
+    def select_cfg_preset_path(self, saved_path):
+        if not saved_path:
+            return
+        saved_path = os.path.normpath(str(saved_path))
+        index = self.cb_cfg_file.findData(saved_path)
+        if index != -1:
+            self.cb_cfg_file.setCurrentIndex(index)
+            return
+
+        saved_name = os.path.basename(saved_path).lower()
+        for row in range(self.cb_cfg_file.count()):
+            item_path = self.cb_cfg_file.itemData(row)
+            if item_path and os.path.basename(str(item_path)).lower() == saved_name:
+                self.cb_cfg_file.setCurrentIndex(row)
+                return
+
+        if os.path.exists(saved_path):
+            self.cb_cfg_file.addItem(f"[External] {os.path.basename(saved_path)}", saved_path)
+            self.cb_cfg_file.setCurrentIndex(self.cb_cfg_file.count() - 1)
+
     def auto_detect_openocd(self):
         candidates = [
             os.path.join(TOOLS_DIR, "openocd_pkg", "bin", "openocd.exe"),
@@ -84,32 +181,30 @@ class ProjectConfigMixin:
                 cfg_save_path = os.path.join(self.project_dir, ".arm_builder.json")
                 if os.path.exists(cfg_save_path):
                     try:
-                        with open(cfg_save_path, 'r', encoding='utf-8') as f:
-                            data = json.load(f)
-                            saved_path = data.get("cfg_path")
-                            if saved_path:
-                                index = self.cb_cfg_file.findData(saved_path)
-                                if index != -1:
-                                    self.cb_cfg_file.setCurrentIndex(index)
-                                else:
-                                    if os.path.exists(saved_path):
-                                        self.cb_cfg_file.addItem(f"[External] {os.path.basename(saved_path)}", saved_path)
-                                        self.cb_cfg_file.setCurrentIndex(self.cb_cfg_file.count() - 1)
-                            self.cb_flash_mode.setCurrentText(data.get("flash_mode", "Run"))
-                            self.le_cmake_opts.setText(data.get("cmake_options", ""))
-                            backend_name = data.get("backend_type", "PyOCD")
-                            self.cb_backend.setCurrentText(backend_name)
-                            target_type = data.get("target_type", self.target_type)
-                            if target_type is not None:
-                                self.target_type = str(target_type).strip()
-                                display = self.target_type if self.target_type else "Auto"
-                                self.btn_target.setText(f"Target: {display}")
-                            self.svd_file_path = str(data.get("svd_path", "") or "").strip()
-                            self.restore_breakpoints(data.get("breakpoints", []))
-                            if self.svd_file_path and os.path.exists(self.svd_file_path):
-                                self.load_svd_file(self.svd_file_path, save=False, announce=False, quiet=True)
+                        data = self._read_json_settings(cfg_save_path)
+                        if not data:
+                            data = self.load_app_preset_settings()
+                        self.select_cfg_preset_path(data.get("cfg_path"))
+                        self.cb_flash_mode.setCurrentText(data.get("flash_mode", "Run"))
+                        build_type = data.get("build_type", "")
+                        if build_type and self.cb_build_type.findText(build_type) != -1:
+                            self.cb_build_type.setCurrentText(build_type)
+                        self.le_cmake_opts.setText(data.get("cmake_options", ""))
+                        backend_name = data.get("backend_type", "PyOCD")
+                        self.cb_backend.setCurrentText(backend_name)
+                        target_type = data.get("target_type", self.target_type)
+                        if target_type is not None:
+                            self.target_type = str(target_type).strip()
+                            display = self.target_type if self.target_type else "Auto"
+                            self.btn_target.setText(f"Target: {display}")
+                        self.svd_file_path = str(data.get("svd_path", "") or "").strip()
+                        self.restore_breakpoints(data.get("breakpoints", []))
+                        if self.svd_file_path and os.path.exists(self.svd_file_path):
+                            self.load_svd_file(self.svd_file_path, save=False, announce=False, quiet=True)
                     except:
                         pass
+                else:
+                    self.apply_preset_settings(self.load_app_preset_settings())
         finally:
             self.cb_cfg_file.blockSignals(False)
             self._settings_loading = False
@@ -144,6 +239,7 @@ class ProjectConfigMixin:
     def save_project_settings(self, *args):
         if self._settings_loading:
             return
+        self.save_app_preset_settings()
         if not self.project_dir: return
         data = {
             "cfg_path": self.cb_cfg_file.currentData(),
@@ -152,11 +248,11 @@ class ProjectConfigMixin:
             "backend_type": self.cb_backend.currentText(),
             "target_type": self.target_type,
             "svd_path": self.svd_file_path,
+            "build_type": self.cb_build_type.currentText(),
             "breakpoints": self.serialize_breakpoints()
         }
         try:
-            with open(os.path.join(self.project_dir, ".arm_builder.json"), 'w', encoding='utf-8') as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+            self._write_json_settings(os.path.join(self.project_dir, ".arm_builder.json"), data)
         except:
             pass
 

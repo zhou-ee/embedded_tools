@@ -60,10 +60,15 @@ class BuildFlashMixin:
         )
         self.build_worker.log_signal.connect(self.append_log)
         self.build_worker.finished_signal.connect(self.on_build_finished)
+        self.build_worker.finished.connect(lambda worker=self.build_worker: self._release_build_worker(worker))
         self.build_worker.start()
 
+    def _release_build_worker(self, worker):
+        if self.build_worker is worker:
+            self.build_worker = None
+        worker.deleteLater()
+
     def on_build_finished(self, success):
-        self.build_worker = None
         if not self.flash_pending:
             self.btn_build.setEnabled(True)
             self.btn_flash.setEnabled(True)
@@ -126,10 +131,15 @@ class BuildFlashMixin:
         self.flash_worker = FlashWorker(config, firmware, mode)
         self.flash_worker.log_signal.connect(self.append_log)
         self.flash_worker.finished_signal.connect(self.on_flash_finished)
+        self.flash_worker.finished.connect(lambda worker=self.flash_worker: self._release_flash_worker(worker))
         self.flash_worker.start()
 
+    def _release_flash_worker(self, worker):
+        if self.flash_worker is worker:
+            self.flash_worker = None
+        worker.deleteLater()
+
     def on_flash_finished(self, success):
-        self.flash_worker = None
         self.btn_build.setEnabled(True)
         self.btn_flash.setEnabled(True)
         if success:

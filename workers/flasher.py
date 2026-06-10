@@ -2,6 +2,9 @@ import os
 import sys
 import subprocess
 import shutil
+import json
+import base64
+import html
 from PyQt6.QtCore import QThread, pyqtSignal
 
 ConnectHelper = None
@@ -27,6 +30,112 @@ def ensure_pyocd_flash_api_loaded():
         PYOCD_AVAILABLE = False
 
     return PYOCD_AVAILABLE
+
+
+def encode_flash_helper_payload(backend_config, elf_file, flash_mode):
+    payload = {
+        "backend_config": backend_config or {},
+        "elf_file": os.path.normpath(str(elf_file or "")),
+        "flash_mode": str(flash_mode or "Run"),
+    }
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def decode_flash_helper_payload(encoded):
+    raw = base64.urlsafe_b64decode(str(encoded or "").encode("ascii"))
+    payload = json.loads(raw.decode("utf-8"))
+    return payload if isinstance(payload, dict) else {}
+
+
+def run_pyocd_flash_job(backend_config, elf_file, flash_mode, emit_log):
+    if not ensure_pyocd_flash_api_loaded():
+        emit_log("<span style='color: #e06c75;'>[Error] pyocd module/API not available.</span><br>")
+        return False
+
+    target_type = (backend_config or {}).get("target_type")
+    session = None
+    try:
+        emit_log(f"<br><span style='color: #e5c07b; font-weight: bold;'>--- PyOCD Flashing ({flash_mode}) ---</span><br>")
+        session = ConnectHelper.session_with_chosen_probe(
+            blocking=False,
+            return_first=True,
+            target_override=target_type if (target_type and target_type.strip()) else None,
+            options={
+                "connect_mode": "attach",
+                "resume_on_disconnect": False,
+                "frequency": 4000000,
+            },
+        )
+        if session is None:
+            emit_log("<span style='color: #e06c75;'>[Error] No debug probe available for pyocd.</span><br>")
+            return False
+        if not getattr(session, "is_open", False):
+            session.open()
+
+        target = getattr(session, "target", None)
+        if target is None:
+            emit_log("<span style='color: #e06c75;'>[Error] PyOCD session has no target.</span><br>")
+            return False
+
+        mode = str(flash_mode or "").lower()
+        if "erase" in mode:
+            emit_log("<span style='color: #61afef;'>&gt; target.mass_erase()</span><br>")
+            target.mass_erase()
+            return True
+
+        no_reset = "program" in mode
+        chip_erase = "auto"
+        emit_log(
+            f"<span style='color: #61afef;'>&gt; FileProgrammer(chip_erase={chip_erase!r}, no_reset={no_reset!r}).program(...)</span><br>"
+        )
+        programmer = FileProgrammer(
+            session,
+            chip_erase=chip_erase,
+            no_reset=no_reset,
+        )
+        programmer.program(os.path.normpath(str(elf_file or "")))
+        if "run" in mode:
+            try:
+                if hasattr(target, "reset"):
+                    target.reset()
+            except Exception:
+                pass
+        return True
+    except Exception as e:
+        emit_log(f"<br><span style='color: #e06c75;'>[Exception] {html.escape(str(e))}</span><br>")
+        return False
+    finally:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+
+
+def emit_helper_stdout(message):
+    try:
+        stream = getattr(sys, "stdout", None)
+        if stream is not None:
+            stream.write(str(message) + "\n")
+            stream.flush()
+    except Exception:
+        pass
+
+
+def run_pyocd_flash_helper(encoded_payload):
+    try:
+        payload = decode_flash_helper_payload(encoded_payload)
+        ok = run_pyocd_flash_job(
+            payload.get("backend_config") or {},
+            payload.get("elf_file") or "",
+            payload.get("flash_mode") or "Run",
+            emit_helper_stdout,
+        )
+        return 0 if ok else 1
+    except Exception as e:
+        emit_helper_stdout(f"<br><span style='color: #e06c75;'>[Exception] {html.escape(str(e))}</span><br>")
+        return 1
 
 
 class FlashWorker(QThread):
@@ -107,10 +216,34 @@ class FlashWorker(QThread):
             self.finished_signal.emit(False)
 
     def _run_pyocd_flash(self):
-        if ensure_pyocd_flash_api_loaded():
-            self._run_pyocd_flash_library()
-            return
-        self._run_pyocd_flash_cli()
+        self._run_pyocd_flash_helper()
+
+    def _run_pyocd_flash_helper(self):
+        encoded = encode_flash_helper_payload(self.backend_config, self.elf_file, self.flash_mode)
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--flash-helper", encoded]
+        else:
+            cmd = [sys.executable, os.path.join(root, "main.py"), "--flash-helper", encoded]
+
+        self.log_signal.emit(f"<br><span style='color: #e5c07b; font-weight: bold;'>--- PyOCD Flash Helper ({self.flash_mode}) ---</span><br>")
+        try:
+            process = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding='utf-8', errors='replace', bufsize=1,
+                creationflags=0x08000000 if sys.platform == 'win32' else 0
+            )
+            for line in process.stdout:
+                self.log_signal.emit(line.rstrip("\n"))
+            process.wait()
+            if process.returncode != 0:
+                self.log_signal.emit(
+                    f"<br><span style='color: #e06c75;'>[Error] PyOCD flash helper exited with code {process.returncode}.</span><br>"
+                )
+            self.finished_signal.emit(process.returncode == 0)
+        except Exception as e:
+            self.log_signal.emit(f"<br><span style='color: #e06c75;'>[Exception] {html.escape(str(e))}</span><br>")
+            self.finished_signal.emit(False)
 
     def _run_pyocd_flash_library(self):
         target_type = self.backend_config.get("target_type")
