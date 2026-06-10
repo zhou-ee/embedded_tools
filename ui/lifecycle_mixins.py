@@ -102,6 +102,9 @@ class LifecycleMixin:
         if hasattr(self, "terminal_panel"):
             self.terminal_panel.stop_shell()
 
+        if hasattr(self, "stop_clangd"):
+            self.stop_clangd()
+
         if self.scope_process and self.scope_process.is_alive():
             self.scope_process.terminate()
             self.scope_process.join(0.5)

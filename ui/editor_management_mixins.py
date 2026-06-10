@@ -165,6 +165,8 @@ class EditorManagementMixin:
             
             self.scan_cfg_files()
             self.save_app_preset_settings()
+            if hasattr(self, "restart_clangd_for_project"):
+                self.restart_clangd_for_project()
 
             # 如果检测到 build 下有编译好的 elf，自动加载图纸
             elf_file = self.get_latest_elf()
@@ -204,6 +206,8 @@ class EditorManagementMixin:
 
         self.scan_cfg_files()
         self.save_app_preset_settings()
+        if hasattr(self, "restart_clangd_for_project"):
+            self.restart_clangd_for_project()
 
         elf_file = self.get_latest_elf()
         if elf_file:
@@ -215,25 +219,45 @@ class EditorManagementMixin:
         if os.path.isfile(path):
             self.open_file_in_tab(path)
 
-    def open_file_in_tab(self, path):
-        # 如果已经打开了，直接切换过去
+    def _editor_file_key(self, path):
+        if not path:
+            return ""
+        try:
+            normalized = os.path.abspath(os.path.realpath(os.path.normpath(str(path))))
+        except Exception:
+            normalized = os.path.normpath(str(path))
+        return os.path.normcase(normalized)
+
+    def _find_open_editor_exact(self, path):
+        target_key = self._editor_file_key(path)
+        if not target_key:
+            return None, None, -1
         for pane in self.editor_panes:
             for i in range(pane.count()):
                 editor = pane.widget(i)
-                if self.tab_files.get(editor) == path:
-                    pane.setCurrentIndex(i)
-                    self._set_active_editor_pane(pane)
-                    self.refresh_editor_breakpoint_markers(editor)
-                    self.refresh_editor_execution_marker(editor)
-                    return
+                if self._editor_file_key(self.tab_files.get(editor, "")) == target_key:
+                    return editor, pane, i
         for dialog in list(self.editor_floating_dialogs):
             editor = getattr(dialog, "editor", None)
-            if self.tab_files.get(editor) == path:
-                dialog.raise_()
-                dialog.activateWindow()
-                self.refresh_editor_breakpoint_markers(editor)
-                self.refresh_editor_execution_marker(editor)
-                return
+            if self._editor_file_key(self.tab_files.get(editor, "")) == target_key:
+                return editor, dialog, -1
+        return None, None, -1
+
+    def open_file_in_tab(self, path):
+        path = os.path.normpath(os.path.abspath(str(path)))
+        # 如果已经打开了，直接切换过去
+        editor, owner, index = self._find_open_editor_exact(path)
+        if editor is not None:
+            if owner in self.editor_panes:
+                owner.setCurrentIndex(index)
+                self._set_active_editor_pane(owner)
+            elif owner is not None:
+                owner.raise_()
+                owner.activateWindow()
+            self._remember_active_editor(editor)
+            self.refresh_editor_breakpoint_markers(editor)
+            self.refresh_editor_execution_marker(editor)
+            return editor
 
         # 检查是否为二进制文件
         try:
@@ -245,7 +269,7 @@ class EditorManagementMixin:
                     content = f.read()
             except Exception:
                 self.append_log(f"<span style='color:#e06c75'>Cannot read binary file: {path}</span><br>")
-                return
+                return None
 
         editor = CodeEditor()
         editor.set_code_font_size(self.editor_font_size)
@@ -268,16 +292,64 @@ class EditorManagementMixin:
         editor.sig_zoom_requested.connect(self.zoom_editors)
 
         self.tab_files[editor] = path
-        self.add_editor_tab(editor, file_name)
+        if hasattr(self, "register_clangd_editor"):
+            self.register_clangd_editor(editor, path)
+        self.add_editor_tab(editor, self.editor_tab_title(editor), tooltip=path)
+        self.refresh_all_editor_tab_titles()
         self.refresh_editor_breakpoint_markers(editor)
         self.refresh_editor_execution_marker(editor)
+        return editor
+
+    def _short_editor_parent_path(self, path):
+        if not path:
+            return ""
+        parent = os.path.dirname(path)
+        if not parent:
+            return ""
+        if self.project_dir:
+            try:
+                rel_parent = os.path.relpath(parent, self.project_dir)
+                if not rel_parent.startswith(".."):
+                    return rel_parent.replace("\\", "/")
+            except ValueError:
+                pass
+        return parent.replace("\\", "/")
+
+    def _is_duplicate_editor_basename(self, editor):
+        path = self.tab_files.get(editor, "")
+        if not path:
+            return False
+        base = os.path.basename(path).lower()
+        count = 0
+        for other_path in self.tab_files.values():
+            if os.path.basename(other_path).lower() == base:
+                count += 1
+                if count > 1:
+                    return True
+        return False
 
     def editor_tab_title(self, editor, modified=None):
         path = self.tab_files.get(editor, "")
         base = os.path.basename(path) if path else "Untitled"
+        if self._is_duplicate_editor_basename(editor):
+            parent = self._short_editor_parent_path(path)
+            if parent:
+                base = f"{base} - {parent}"
         if modified is None and hasattr(editor, "document"):
             modified = editor.document().isModified()
         return f"*{base}" if modified else base
+
+    def refresh_all_editor_tab_titles(self):
+        for pane in getattr(self, "editor_panes", []):
+            for index in range(pane.count()):
+                editor = pane.widget(index)
+                if editor in self.tab_files:
+                    pane.setTabText(index, self.editor_tab_title(editor))
+                    pane.setTabToolTip(index, self.tab_files.get(editor, ""))
+        for dialog in list(getattr(self, "editor_floating_dialogs", [])):
+            editor = getattr(dialog, "editor", None)
+            if editor in self.tab_files:
+                self._refresh_floating_editor_title(dialog, self.editor_tab_title(editor).lstrip("*"))
 
     def on_editor_modification_changed(self, editor, modified):
         pane = self.find_editor_pane(editor)
@@ -310,12 +382,15 @@ class EditorManagementMixin:
             elif reply == QMessageBox.StandardButton.Cancel:
                 return False
 
+        if hasattr(self, "unregister_clangd_editor"):
+            self.unregister_clangd_editor(editor)
         if editor in self.tab_files:
             del self.tab_files[editor]
         if self.last_active_editor is editor:
             self.last_active_editor = None
         pane.removeTab(index)
         self._remove_editor_pane_if_empty(pane)
+        self.refresh_all_editor_tab_titles()
         editor.deleteLater()
         return True
 
@@ -333,11 +408,15 @@ class EditorManagementMixin:
         if not path:
             return False
         try:
+            if hasattr(self, "format_editor_before_save"):
+                self.format_editor_before_save(editor)
             content = editor.toPlainText()
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(content)
 
             editor.document().setModified(False)
+            if hasattr(self, "notify_clangd_editor_saved"):
+                self.notify_clangd_editor_saved(editor)
             pane = self.find_editor_pane(editor)
             if pane is not None:
                 index = pane.indexOf(editor)
@@ -632,10 +711,8 @@ class EditorManagementMixin:
                     yield os.path.normpath(path)
 
     def find_open_editor_for_path(self, path):
-        for editor, editor_path in self.tab_files.items():
-            if self.source_paths_match(editor_path, path):
-                return editor
-        return None
+        editor, _owner, _index = self._find_open_editor_exact(path)
+        return editor
 
     def read_project_text(self, path):
         editor = self.find_open_editor_for_path(path)

@@ -155,7 +155,8 @@ set(CMAKE_SIZE arm-none-eabi-size)
             cmake_cmd = [
                 "cmake", "-S", self.project_dir, "-B", self.build_dir, "-G", "Ninja",
                 f"-DCMAKE_TOOLCHAIN_FILE={toolchain_file}",
-                f"-DCMAKE_BUILD_TYPE={self.build_type}"
+                f"-DCMAKE_BUILD_TYPE={self.build_type}",
+                "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
             ]
 
             if self.cmake_options.strip():

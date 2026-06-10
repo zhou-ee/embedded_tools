@@ -79,6 +79,8 @@ class BuildFlashMixin:
             elf_file = self.get_latest_elf()
             if elf_file:
                 self.load_elf_symbols(elf_file)
+            if hasattr(self, "restart_clangd_for_project"):
+                self.restart_clangd_for_project()
                 
             if self.flash_pending:
                 self.flash_pending = False

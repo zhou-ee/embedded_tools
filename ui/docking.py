@@ -146,6 +146,8 @@ class FloatingEditorDialog(QDialog):
         self._add_shortcut("Ctrl+S", self.owner.save_current_file)
         self._add_shortcut("Ctrl+F", lambda: self.owner.show_find_bar(replace_mode=False))
         self._add_shortcut("Ctrl+R", lambda: self.owner.show_find_bar(replace_mode=True))
+        self._add_shortcut("Ctrl+Alt+L", self.owner.format_current_file)
+        self._add_shortcut("Ctrl+Alt+S", self.owner.open_preferences_dialog)
         self._add_shortcut("F5", self.owner.continue_run)
         self._add_shortcut("F10", self.owner.step_over)
         self._add_shortcut("F11", self.owner.step_into)

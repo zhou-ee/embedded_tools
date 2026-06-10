@@ -26,6 +26,8 @@ class CCppHighlighter(QSyntaxHighlighter):
         self.commentStartExpression = QRegularExpression(r"/\*")
         self.commentEndExpression = QRegularExpression(r"\*/")
         self.highlightingRules = []
+        self.semantic_tokens = {}
+        self.semantic_token_formats = {}
         self.refresh_theme()
 
     def _is_dark_mode(self):
@@ -50,6 +52,9 @@ class CCppHighlighter(QSyntaxHighlighter):
                 "type": "#e5c07b",
                 "preprocessor": "#e5c07b",
                 "function": "#61afef",
+                "variable": "#e06c75",
+                "macro": "#d19a66",
+                "namespace": "#56b6c2",
                 "number": "#d19a66",
                 "string": "#98c379",
                 "comment": "#5c6370",
@@ -59,6 +64,9 @@ class CCppHighlighter(QSyntaxHighlighter):
             "type": "#986801",
             "preprocessor": "#c18401",
             "function": "#4078f2",
+            "variable": "#e45649",
+            "macro": "#986801",
+            "namespace": "#0184bc",
             "number": "#986801",
             "string": "#50a14f",
             "comment": "#a0a1a7",
@@ -115,6 +123,21 @@ class CCppHighlighter(QSyntaxHighlighter):
             (QRegularExpression(r"//[^\n]*"), self.singleLineCommentFormat))
 
         self.multiLineCommentFormat = self._make_format(colors["comment"], italic=True)
+        self.semantic_token_formats = {
+            "namespace": self._make_format(colors["namespace"]),
+            "type": self._make_format(colors["type"]),
+            "class": self._make_format(colors["type"]),
+            "enum": self._make_format(colors["type"]),
+            "struct": self._make_format(colors["type"]),
+            "typeParameter": self._make_format(colors["type"]),
+            "parameter": self._make_format(colors["variable"]),
+            "variable": self._make_format(colors["variable"]),
+            "property": self._make_format(colors["variable"]),
+            "enumMember": self._make_format(colors["variable"]),
+            "function": self._make_format(colors["function"]),
+            "method": self._make_format(colors["function"]),
+            "macro": self._make_format(colors["macro"]),
+        }
         self.rehighlight()
 
     def highlightBlock(self, text):
@@ -142,6 +165,48 @@ class CCppHighlighter(QSyntaxHighlighter):
             self.setFormat(startIndex, commentLength, self.multiLineCommentFormat)
             match = self.commentStartExpression.match(text, startIndex + commentLength)
             startIndex = match.capturedStart()
+
+        self._apply_semantic_tokens(text)
+
+    def set_semantic_tokens(self, tokens):
+        by_line = {}
+        for token in tokens or []:
+            try:
+                line = int(token.get("line", -1))
+                start = int(token.get("start", -1))
+                length = int(token.get("length", 0))
+            except (TypeError, ValueError):
+                continue
+            if line < 0 or start < 0 or length <= 0:
+                continue
+            by_line.setdefault(line, []).append({
+                "start": start,
+                "length": length,
+                "type": str(token.get("type", "")),
+            })
+        self.semantic_tokens = by_line
+        self.rehighlight()
+
+    def clear_semantic_tokens(self):
+        self.semantic_tokens = {}
+        self.rehighlight()
+
+    def _apply_semantic_tokens(self, text):
+        if not self.semantic_tokens:
+            return
+        line = self.currentBlock().blockNumber()
+        tokens = self.semantic_tokens.get(line)
+        if not tokens:
+            return
+        text_len = len(text)
+        for token in tokens:
+            fmt = self.semantic_token_formats.get(token.get("type"))
+            if fmt is None:
+                continue
+            start = int(token.get("start", 0))
+            length = int(token.get("length", 0))
+            if 0 <= start < text_len and length > 0:
+                self.setFormat(start, min(length, text_len - start), fmt)
 
 
 class CMakeHighlighter(QSyntaxHighlighter):
@@ -283,7 +348,9 @@ class CodeEditor(QPlainTextEdit):
         self.execution_line = 0
         self.search_ranges = []
         self.current_search_range = None
+        self.diagnostic_ranges = []
         self._jump_hover_range = None
+        self._last_jump_document_position = None
         self._last_mouse_pos = QPoint()
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.setMouseTracking(True)
@@ -368,6 +435,21 @@ class CodeEditor(QPlainTextEdit):
     def clear_search_ranges(self):
         self.set_search_ranges([])
 
+    def set_diagnostic_ranges(self, ranges):
+        self.diagnostic_ranges = [
+            {
+                "start": int(item.get("start", 0)),
+                "length": max(1, int(item.get("length", 1))),
+                "severity": int(item.get("severity", 3) or 3),
+                "message": str(item.get("message", "") or ""),
+            }
+            for item in (ranges or [])
+        ]
+        self.highlight_current_line()
+
+    def clear_diagnostics(self):
+        self.set_diagnostic_ranges([])
+
     def is_dark_mode(self):
         app = QApplication.instance()
         if app is None:
@@ -393,6 +475,9 @@ class CodeEditor(QPlainTextEdit):
                 "search_current": QColor("#528bff"),
                 "search_current_text": QColor("#ffffff"),
                 "jump_link": QColor("#61afef"),
+                "diagnostic_error": QColor("#e06c75"),
+                "diagnostic_warning": QColor("#d19a66"),
+                "diagnostic_info": QColor("#56b6c2"),
             }
         return {
             "current_line": QColor("#f0f2f5"),
@@ -410,6 +495,9 @@ class CodeEditor(QPlainTextEdit):
             "search_current": QColor("#4078f2"),
             "search_current_text": QColor("#ffffff"),
             "jump_link": QColor("#2563eb"),
+            "diagnostic_error": QColor("#e45649"),
+            "diagnostic_warning": QColor("#c18401"),
+            "diagnostic_info": QColor("#0184bc"),
         }
 
     def breakpoint_gutter_width(self):
@@ -446,8 +534,10 @@ class CodeEditor(QPlainTextEdit):
             event.accept()
             return
         if self._is_jump_mouse_event(event):
-            word = self.word_at_position(event.position().toPoint())
+            pos = event.position().toPoint()
+            cursor, word = self.jump_word_at_position(pos)
             if word:
+                self._last_jump_document_position = self._stable_jump_position(cursor)
                 self.sig_jump_requested.emit(self, word)
                 event.accept()
                 return
@@ -461,8 +551,11 @@ class CodeEditor(QPlainTextEdit):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_F12:
-            word = self.word_under_cursor()
+            cursor = self.textCursor()
+            cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+            word = cursor.selectedText().strip()
             if word:
+                self._last_jump_document_position = self._stable_jump_position(cursor)
                 self.sig_jump_requested.emit(self, word)
                 event.accept()
                 return
@@ -515,6 +608,15 @@ class CodeEditor(QPlainTextEdit):
         if not re.match(r"^[A-Za-z_~][A-Za-z0-9_:~]*$", word or ""):
             return None, ""
         return cursor, word
+
+    def _stable_jump_position(self, cursor):
+        if cursor is None or not cursor.hasSelection():
+            return self.textCursor().position()
+        start = cursor.selectionStart()
+        length = cursor.selectionEnd() - start
+        if length <= 0:
+            return start
+        return start + min(max(1, length // 2), length - 1)
 
     def update_jump_hover(self, pos, modifiers):
         if not (modifiers & Qt.KeyboardModifier.ControlModifier):
@@ -610,6 +712,26 @@ class CodeEditor(QPlainTextEdit):
             cursor = self.textCursor()
             cursor.setPosition(start)
             cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+            selection.cursor = cursor
+            selections.append(selection)
+
+        document_limit = max(0, self.document().characterCount() - 1)
+        for diagnostic in self.diagnostic_ranges[:1000]:
+            start = max(0, min(int(diagnostic.get("start", 0)), document_limit))
+            length = max(1, int(diagnostic.get("length", 1)))
+            severity = int(diagnostic.get("severity", 3) or 3)
+            selection = QTextEdit.ExtraSelection()
+            if severity == 1:
+                underline = colors["diagnostic_error"]
+            elif severity == 2:
+                underline = colors["diagnostic_warning"]
+            else:
+                underline = colors["diagnostic_info"]
+            selection.format.setUnderlineColor(underline)
+            selection.format.setUnderlineStyle(QTextCharFormat.UnderlineStyle.WaveUnderline)
+            cursor = self.textCursor()
+            cursor.setPosition(start)
+            cursor.setPosition(min(start + length, document_limit), QTextCursor.MoveMode.KeepAnchor)
             selection.cursor = cursor
             selections.append(selection)
 

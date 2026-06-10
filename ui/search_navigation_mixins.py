@@ -370,8 +370,7 @@ class SearchNavigationMixin:
             self.append_log(f"<span style='color: #e06c75;'>[Error] Source file not found: {abs_path or file_path}</span><br>")
             return False
 
-        self.open_file_in_tab(abs_path)
-        editor = self.find_open_editor_for_path(abs_path) or self.active_code_editor()
+        editor = self.open_file_in_tab(abs_path) or self.find_open_editor_for_path(abs_path) or self.active_code_editor()
         if isinstance(editor, QPlainTextEdit) and line_num and line_num > 0:
             self.set_editor_cursor_location(editor, line_num, 0, center=center)
         self.refresh_editor_execution_marker(editor)
@@ -460,6 +459,8 @@ class SearchNavigationMixin:
         if not word:
             return
         origin = self.current_editor_location(editor)
+        if hasattr(self, "request_clangd_definition") and self.request_clangd_definition(editor, word, origin):
+            return
         if self.jump_to_symbol(word):
             destination = self.current_editor_location()
             if origin and not self._locations_equal(origin, destination):

@@ -38,6 +38,7 @@ from ui.docking import DebugDropOverlay
 from ui.pyocd_targets import PyOCDTargetDialog
 from ui.search_dialog import GlobalSearchDialog
 from core.runtime_paths import ensure_user_config_dir
+from core.editor_preferences import load_editor_preferences
 
 
 class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin, EditorPaneMixin, DebugPaneMixin, ToolWindowMixin, QMainWindow):
@@ -102,6 +103,8 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
         self.scope_session_id = 0
 
         self.global_cfg_dir = str(ensure_user_config_dir())
+        self.editor_preferences = load_editor_preferences()
+        self.setup_clangd_integration()
 
         self.scope_poll_timer = QTimer()
         self.scope_poll_timer.timeout.connect(self.poll_scope_cmds)
@@ -153,6 +156,11 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
         shortcut_find_files.activated.connect(lambda: self.open_global_search(replace_mode=False))
         shortcut_replace_files = QShortcut(QKeySequence("Ctrl+Shift+R"), self)
         shortcut_replace_files.activated.connect(lambda: self.open_global_search(replace_mode=True))
+        shortcut_format = QShortcut(QKeySequence("Ctrl+Alt+L"), self)
+        shortcut_format.activated.connect(self.format_current_file)
+        shortcut_settings = QShortcut(QKeySequence("Ctrl+Alt+S"), self)
+        shortcut_settings.activated.connect(self.open_preferences_dialog)
+        self.refresh_code_quality_actions()
 
     def _widget_from_event_object(self, obj):
         if isinstance(obj, QWidget):

@@ -158,6 +158,8 @@ class EditorPaneMixin:
         editor.setParent(None)
         title = self.editor_tab_title(editor)
         self.add_editor_tab(editor, title, target)
+        if hasattr(self, "refresh_all_editor_tab_titles"):
+            self.refresh_all_editor_tab_titles()
         dialog.hide()
         dialog.deleteLater()
 
@@ -184,12 +186,16 @@ class EditorPaneMixin:
         dialog.editor = None
         if dialog.layout():
             dialog.layout().removeWidget(editor)
+        if hasattr(self, "unregister_clangd_editor"):
+            self.unregister_clangd_editor(editor)
         if editor in self.tab_files:
             del self.tab_files[editor]
         if self.last_active_editor is editor:
             self.last_active_editor = None
         editor.setParent(None)
         editor.deleteLater()
+        if hasattr(self, "refresh_all_editor_tab_titles"):
+            self.refresh_all_editor_tab_titles()
         dialog.hide()
         dialog.deleteLater()
         return True

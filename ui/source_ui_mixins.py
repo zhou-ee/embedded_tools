@@ -141,6 +141,11 @@ class SourceUiMixin:
         self.btn_save.clicked.connect(self.save_current_file)
         row1.addWidget(self.btn_save)
 
+        self.btn_format = self._make_top_icon_button(
+            "format", "Format Current File (Ctrl+Alt+L)", self.format_current_file
+        )
+        row1.addWidget(self.btn_format)
+
         row1.addSpacing(8)
         row1.addWidget(QLabel("Backend:"))
         self.cb_backend = QComboBox()
@@ -179,6 +184,9 @@ class SourceUiMixin:
 
         self.btn_scope = self._make_top_icon_button("scope", "Open Oscilloscope", self.open_scope)
         row1.addWidget(self.btn_scope)
+
+        self.btn_settings = self._make_top_icon_button("settings", "Settings (Ctrl+Alt+S)", self.open_preferences_dialog)
+        row1.addWidget(self.btn_settings)
 
         self.btn_theme = self._make_top_icon_button("light", "Toggle Theme", self.toggle_theme)
         row1.addWidget(self.btn_theme)
