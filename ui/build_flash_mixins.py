@@ -39,7 +39,10 @@ class BuildFlashMixin:
     def start_build(self):
         if not self.project_dir: return
 
-        self.save_all_modified_tabs()
+        if not self.save_all_modified_tabs():
+            self.flash_pending = False
+            self.append_log("<span style='color: #e06c75;'>[Error] Save failed. Build canceled.</span><br>")
+            return
 
         if not os.path.exists(os.path.join(self.project_dir, "CMakeLists.txt")):
             self.append_log("<span style='color: #e06c75;'>[Error] CMakeLists.txt not found!</span><br>")

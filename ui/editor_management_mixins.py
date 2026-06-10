@@ -285,7 +285,8 @@ class EditorManagementMixin:
     def save_current_file(self):
         editor = self.active_code_editor()
         if editor:
-            self.save_editor(editor)
+            return self.save_editor(editor)
+        return False
 
     def save_editor(self, editor):
         path = self.tab_files.get(editor)
@@ -311,10 +312,32 @@ class EditorManagementMixin:
             QMessageBox.critical(self, "Save Failed", str(e))
             return False
 
+    def _read_editor_disk_text(self, path):
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                return f.read()
+        except UnicodeDecodeError:
+            with open(path, 'r', encoding='gbk', errors='ignore') as f:
+                return f.read()
+
+    def _editor_needs_save(self, editor):
+        path = self.tab_files.get(editor)
+        if not path:
+            return False
+        if editor.document().isModified():
+            return True
+        try:
+            return self._read_editor_disk_text(path) != editor.toPlainText()
+        except Exception:
+            return True
+
     def save_all_modified_tabs(self):
+        QApplication.processEvents()
         for editor in self.iter_open_editors():
-            if editor and editor.document().isModified():
-                self.save_editor(editor)
+            if editor and self._editor_needs_save(editor):
+                if not self.save_editor(editor):
+                    return False
+        return True
 
     def append_log(self, html_text):
         self.txt_log.appendHtml(html_text)
