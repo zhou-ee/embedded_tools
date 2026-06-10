@@ -88,8 +88,12 @@ class LifecycleMixin:
         for z_eng in self._zombie_engines: z_eng.wait(1000)
         
         if self.flash_worker and self.flash_worker.isRunning():
-            self.flash_worker.terminate()
+            if hasattr(self.flash_worker, "stop"):
+                self.flash_worker.stop()
             self.flash_worker.wait(1000)
+            if self.flash_worker.isRunning():
+                self.flash_worker.terminate()
+                self.flash_worker.wait(1000)
             
         if self.build_worker and self.build_worker.isRunning():
             self.build_worker.terminate()

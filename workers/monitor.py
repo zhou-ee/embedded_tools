@@ -40,6 +40,12 @@ class MonitorEngine(QThread):
 
         try:
             process.start()
+            pid = getattr(process, "pid", None)
+            if pid:
+                self.sig_status.emit(f"Monitor process started (pid={pid})")
+            else:
+                self.sig_status.emit("Monitor process started")
+            self.sig_status.emit("Sending target connect request...")
             self.cmd_queue.put((CMD_CONNECT, None))
 
             while not self._req_stop:

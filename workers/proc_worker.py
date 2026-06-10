@@ -152,6 +152,18 @@ class MonitorProcess(multiprocessing.Process):
         self._held_break_addr = None
         self._ignore_break_once.clear()
 
+    def _backend_display_name(self):
+        return str(self.backend_config.get("backend", "Unknown") or "Unknown").upper()
+
+    def _backend_last_error(self):
+        if self.backend is None:
+            return ""
+        return str(getattr(self.backend, "last_error", "") or "").strip()
+
+    def _connect_failed_message(self, prefix="Connect Failed"):
+        detail = self._backend_last_error()
+        return f"{prefix}: {detail}" if detail else prefix
+
     def _load_elf_parser(self):
         elf_path = self._elf_path or str(self.backend_config.get("elf_path", "") or "")
         if not elf_path or not os.path.exists(elf_path):
@@ -250,6 +262,11 @@ class MonitorProcess(multiprocessing.Process):
                                 self._apply_enabled_breakpoints()
                         except Exception:
                             pass
+                    else:
+                        detail = self._backend_last_error()
+                        if detail:
+                            self.result_queue.put(
+                                ('STATUS', f"Waiting for backend: {detail}"))
                     next_connection_retry_time = time.perf_counter() + 1.0
                 time.sleep(0.05)
                 continue
@@ -367,8 +384,12 @@ class MonitorProcess(multiprocessing.Process):
             if self.backend is None:
                 self.backend = create_backend(self.backend_config)
             try:
+                display_name = self._backend_display_name()
+                self.result_queue.put(('STATUS', f"Connecting ({display_name})..."))
+                if hasattr(self.backend, "probe_check") and not self.backend.probe_check():
+                    self.result_queue.put(('ERROR', self._connect_failed_message("Backend check failed")))
+                    return
                 if self.backend.connect(mode="attach"):
-                    display_name = self.backend_config.get("backend", "Unknown").upper()
                     resolved_target = ""
                     if hasattr(self.backend, "get_target_name"):
                         resolved_target = str(self.backend.get_target_name() or "").strip()
@@ -378,7 +399,7 @@ class MonitorProcess(multiprocessing.Process):
                     self.result_queue.put(('STATUS', status))
                     self._apply_enabled_breakpoints()
                 else:
-                    self.result_queue.put(('ERROR', "Connect Failed"))
+                    self.result_queue.put(('ERROR', self._connect_failed_message()))
             except Exception as e:
                 self.result_queue.put(('ERROR', str(e)))
         elif cmd == CMD_HALT_RESUME:

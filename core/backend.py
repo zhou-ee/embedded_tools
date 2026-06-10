@@ -110,11 +110,19 @@ class PyOCDBackend:
         self.objcopy = shutil.which("arm-none-eabi-objcopy") or shutil.which("objcopy")
 
     def probe_check(self):
+        self.last_error = ""
         if not ensure_pyocd_loaded():
+            self.last_error = "pyocd is not available in the current environment."
+            if PYOCD_IMPORT_ERROR:
+                self.last_error += f" ({PYOCD_IMPORT_ERROR})"
             return False
         try:
-            return bool(ConnectHelper.get_all_connected_probes(blocking=False))
-        except Exception:
+            probes = ConnectHelper.get_all_connected_probes(blocking=False)
+            if not probes:
+                self.last_error = "No debug probe detected by pyocd."
+            return bool(probes)
+        except Exception as e:
+            self.last_error = str(e)
             return False
 
     def connect(self, mode="attach"):
@@ -304,15 +312,22 @@ class OpenOCDBackend:
         self.client = OpenOCDClient()
         self.proc = None
         self.is_connected_flag = False
+        self.last_error = ""
 
     def probe_check(self):
         # 只要能找到 OpenOCD 可执行文件，即判定可用
         # 如果提供了 cfg 路径则检测其是否存在
+        self.last_error = ""
         if not shutil.which(self.openocd_exe) and not os.path.exists(self.openocd_exe):
+            self.last_error = f"OpenOCD executable not found: {self.openocd_exe}"
+            return False
+        if self.cfg_file and not os.path.exists(self.cfg_file):
+            self.last_error = f"OpenOCD config file not found: {self.cfg_file}"
             return False
         return True
 
     def connect(self, mode="attach"):
+        self.last_error = ""
         # 1. 尝试直接连接已有的 OpenOCD 守护进程 (避免多实例冲突)
         if self.client.connect():
             try:
@@ -320,11 +335,13 @@ class OpenOCDBackend:
                 self.client.send_command("poll")
                 self.is_connected_flag = True
                 return True
-            except:
+            except Exception as e:
+                self.last_error = f"Existing OpenOCD Tcl init failed: {e}"
                 self.client.close()
 
         # 2. 本地不存在运行实例，生成子进程打开 OpenOCD
         if not self.cfg_file or not os.path.exists(self.cfg_file):
+            self.last_error = f"OpenOCD config file not found: {self.cfg_file or '(not selected)'}"
             return False
 
         cmd = [self.openocd_exe, "-f", self.cfg_file]
@@ -359,11 +376,15 @@ class OpenOCDBackend:
                     self.is_connected_flag = True
                     return True
                 except Exception as e:
+                    self.last_error = f"OpenOCD Tcl init failed: {e}"
                     print(f"OpenOCD Tcl init failed: {e}")
             
+            if not self.last_error:
+                self.last_error = "OpenOCD Tcl RPC did not become reachable on 127.0.0.1:6666. Check cfg, probe, target power, and USB connection."
             self.close()
             return False
         except Exception as e:
+            self.last_error = f"OpenOCD subprocess start failed: {e}"
             print(f"OpenOCD subprocess start failed: {e}")
             self.close()
             return False

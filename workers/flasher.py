@@ -147,8 +147,27 @@ class FlashWorker(QThread):
         self.backend_config = backend_config
         self.elf_file = os.path.normpath(elf_file)
         self.flash_mode = flash_mode
+        self._process = None
+        self._stop_requested = False
+
+    def stop(self):
+        self._stop_requested = True
+        process = self._process
+        if process is None or process.poll() is not None:
+            return
+        try:
+            process.terminate()
+            process.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            try:
+                process.kill()
+            except Exception:
+                pass
+        except Exception:
+            pass
 
     def run(self):
+        self._stop_requested = False
         backend_type = self.backend_config.get("backend", "pyocd").lower()
         
         if backend_type == "openocd":
@@ -202,18 +221,23 @@ class FlashWorker(QThread):
                 text=True, encoding='utf-8', errors='replace',
                 creationflags=0x08000000 if sys.platform == 'win32' else 0
             )
+            self._process = process
 
             for line in process.stdout:
+                if self._stop_requested:
+                    break
                 line_html = line.replace('\n', '<br>').replace(' ', '&nbsp;')
                 if 'error' in line.lower() or 'fail' in line.lower():
                     line_html = f"<span style='color: #e06c75;'>{line_html}</span>"
                 self.log_signal.emit(line_html)
 
             process.wait()
-            self.finished_signal.emit(process.returncode == 0)
+            self.finished_signal.emit((not self._stop_requested) and process.returncode == 0)
         except Exception as e:
             self.log_signal.emit(f"<br><span style='color: #e06c75;'>[Exception] {str(e)}</span><br>")
             self.finished_signal.emit(False)
+        finally:
+            self._process = None
 
     def _run_pyocd_flash(self):
         self._run_pyocd_flash_helper()
@@ -233,118 +257,19 @@ class FlashWorker(QThread):
                 text=True, encoding='utf-8', errors='replace', bufsize=1,
                 creationflags=0x08000000 if sys.platform == 'win32' else 0
             )
+            self._process = process
             for line in process.stdout:
+                if self._stop_requested:
+                    break
                 self.log_signal.emit(line.rstrip("\n"))
             process.wait()
             if process.returncode != 0:
                 self.log_signal.emit(
                     f"<br><span style='color: #e06c75;'>[Error] PyOCD flash helper exited with code {process.returncode}.</span><br>"
                 )
-            self.finished_signal.emit(process.returncode == 0)
+            self.finished_signal.emit((not self._stop_requested) and process.returncode == 0)
         except Exception as e:
             self.log_signal.emit(f"<br><span style='color: #e06c75;'>[Exception] {html.escape(str(e))}</span><br>")
             self.finished_signal.emit(False)
-
-    def _run_pyocd_flash_library(self):
-        target_type = self.backend_config.get("target_type")
-        session = None
-        try:
-            self.log_signal.emit(f"<br><span style='color: #e5c07b; font-weight: bold;'>--- PyOCD Flashing ({self.flash_mode}) ---</span><br>")
-            session = ConnectHelper.session_with_chosen_probe(
-                blocking=False,
-                return_first=True,
-                target_override=target_type if (target_type and target_type.strip()) else None,
-                options={
-                    "connect_mode": "attach",
-                    "resume_on_disconnect": False,
-                    "frequency": 4000000,
-                },
-            )
-            if session is None:
-                self.log_signal.emit("<span style='color: #e06c75;'>[Error] No debug probe available for pyocd.</span><br>")
-                self.finished_signal.emit(False)
-                return
-            if not getattr(session, "is_open", False):
-                session.open()
-
-            target = getattr(session, "target", None)
-            if target is None:
-                self.log_signal.emit("<span style='color: #e06c75;'>[Error] PyOCD session has no target.</span><br>")
-                self.finished_signal.emit(False)
-                return
-
-            mode = self.flash_mode.lower()
-            if "erase" in mode:
-                self.log_signal.emit("<span style='color: #61afef;'>&gt; target.mass_erase()</span><br>")
-                target.mass_erase()
-                self.finished_signal.emit(True)
-                return
-
-            no_reset = "program" in mode
-            chip_erase = "auto"
-            self.log_signal.emit(
-                f"<span style='color: #61afef;'>&gt; FileProgrammer(chip_erase={chip_erase!r}, no_reset={no_reset!r}).program(...)</span><br>"
-            )
-            programmer = FileProgrammer(
-                session,
-                chip_erase=chip_erase,
-                no_reset=no_reset,
-            )
-            programmer.program(self.elf_file)
-            if "run" in mode:
-                try:
-                    if hasattr(target, "reset"):
-                        target.reset()
-                except Exception:
-                    pass
-            self.finished_signal.emit(True)
-        except Exception as e:
-            self.log_signal.emit(f"<br><span style='color: #e06c75;'>[Exception] {str(e)}</span><br>")
-            self.finished_signal.emit(False)
         finally:
-            if session is not None:
-                try:
-                    session.close()
-                except Exception:
-                    pass
-
-    def _run_pyocd_flash_cli(self):
-        pyocd_exe = shutil.which("pyocd")
-        if not pyocd_exe:
-            self.log_signal.emit("<span style='color: #e06c75;'>[Error] pyocd module/CLI not available.</span><br>")
-            self.finished_signal.emit(False)
-            return
-
-        target_type = self.backend_config.get("target_type")
-
-        subcmd = "erase" if "Erase" in self.flash_mode else "flash"
-        cmd = [pyocd_exe, subcmd]
-        if target_type and target_type.strip():
-            cmd.extend(["-t", target_type])
-
-        if "Erase" in self.flash_mode:
-            cmd.append("--chip")
-        else:
-            cmd.extend([self.elf_file, "--erase", "sector", "--frequency", "4000000"])
-
-        self.log_signal.emit(f"<br><span style='color: #e5c07b; font-weight: bold;'>--- PyOCD Flashing ({self.flash_mode}) ---</span><br>")
-        self.log_signal.emit(f"<span style='color: #61afef;'>&gt; {' '.join(cmd)}</span><br>")
-
-        try:
-            process = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding='utf-8', errors='replace',
-                creationflags=0x08000000 if sys.platform == 'win32' else 0
-            )
-
-            for line in process.stdout:
-                line_html = line.replace('\n', '<br>').replace(' ', '&nbsp;')
-                if 'error' in line.lower() or 'fail' in line.lower():
-                    line_html = f"<span style='color: #e06c75;'>{line_html}</span>"
-                self.log_signal.emit(line_html)
-
-            process.wait()
-            self.finished_signal.emit(process.returncode == 0)
-        except Exception as e:
-            self.log_signal.emit(f"<br><span style='color: #e06c75;'>[Exception] {str(e)}</span><br>")
-            self.finished_signal.emit(False)
+            self._process = None
