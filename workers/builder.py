@@ -6,7 +6,7 @@ import shlex
 import html
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from core.runtime_paths import get_app_root_dir, get_source_root_dir
+from core.runtime_paths import get_app_root_dir, get_source_root_dir, get_tools_dir
 
 
 def get_base_path():
@@ -17,16 +17,7 @@ BASE_DIR = get_base_path()
 
 
 def find_tools_dir():
-    candidates = [
-        os.path.join(str(get_app_root_dir()), "tools"),
-        os.path.join(str(get_source_root_dir()), "tools"),
-        os.path.join(str(get_source_root_dir().parent), "tools"),
-        os.path.join(str(get_app_root_dir().parent), "tools"),
-    ]
-    for path in candidates:
-        if os.path.exists(path):
-            return path
-    return candidates[0]
+    return str(get_tools_dir())
 
 
 TOOLS_DIR = find_tools_dir()

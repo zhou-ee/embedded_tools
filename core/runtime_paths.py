@@ -27,6 +27,19 @@ def get_bundled_user_config_dir():
     return get_app_root_dir() / "user_configs"
 
 
+def get_tools_dir():
+    candidates = [
+        get_app_root_dir() / "tools",
+        get_source_root_dir() / "tools",
+        get_source_root_dir().parent / "tools",
+        get_app_root_dir().parent / "tools",
+    ]
+    for path in candidates:
+        if path.exists():
+            return path
+    return candidates[0]
+
+
 def get_user_config_dir():
     return get_user_data_dir() / "user_configs"
 

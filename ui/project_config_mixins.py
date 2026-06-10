@@ -1,40 +1,10 @@
 import os
-import sys
 import glob
 import json
-import re
 import shutil
-import multiprocessing
-from queue import Empty
-from PyQt6.QtWidgets import (
-    QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
-    QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
-    QAbstractItemView, QInputDialog, QDialog, QApplication,
-    QComboBox, QLabel, QFrame, QTabWidget, QTabBar, QSizePolicy,
-    QPlainTextEdit, QTreeView, QMenu, QCheckBox
-)
-from PyQt6.QtCore import Qt, QSettings, QTimer, QRect, QPoint, QEvent
-from PyQt6.QtGui import QKeySequence, QShortcut, QFileSystemModel, QTextCursor
+from PyQt6.QtWidgets import QFileDialog
 
-from core.bandwidth import check_bandwidth_feasibility
-from core.elf import ElfParser
-from core.svd import SvdParser
-from core.types import DebugBreakpoint, SymbolInfo
-from workers.monitor import MonitorEngine
-from workers.flasher import FlashWorker
-from workers.builder import BuildWorker, TOOLS_DIR
-from ui.watch_tree import WatchTreeWidget
-from ui.svd_registers import SvdRegisterPanel
-from ui.theme_manager import ThemeManager
-from ui.components import AutoTableWidget
-from ui.project_tree import ProjectFileIconProvider
-from ui.terminal_panel import TerminalPanel
-from ui.icon_factory import IconFactoryMixin
-from ui.docking import DebugDropOverlay
-from ui.pyocd_targets import PyOCDTargetDialog
-from ui.search_dialog import GlobalSearchDialog
-from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor, create_code_font
-from core.runtime_paths import get_app_settings_path
+from core.runtime_paths import get_app_settings_path, get_tools_dir
 
 class ProjectConfigMixin:
     # ----------------- 路径与环境自动探测 -----------------
@@ -135,20 +105,21 @@ class ProjectConfigMixin:
             self.cb_cfg_file.setCurrentIndex(self.cb_cfg_file.count() - 1)
 
     def auto_detect_openocd(self):
+        tools_dir = str(get_tools_dir())
         candidates = [
-            os.path.join(TOOLS_DIR, "openocd_pkg", "bin", "openocd.exe"),
-            os.path.join(TOOLS_DIR, "openocd", "bin", "openocd.exe"),
-            os.path.join(TOOLS_DIR, "OpenOCD", "bin", "openocd.exe"),
-            os.path.join(TOOLS_DIR, "bin", "openocd.exe"),
+            os.path.join(tools_dir, "openocd_pkg", "bin", "openocd.exe"),
+            os.path.join(tools_dir, "openocd", "bin", "openocd.exe"),
+            os.path.join(tools_dir, "OpenOCD", "bin", "openocd.exe"),
+            os.path.join(tools_dir, "bin", "openocd.exe"),
         ]
         for path in candidates:
             if os.path.isfile(path):
                 return os.path.normpath(path)
 
-        if os.path.isdir(TOOLS_DIR):
+        if os.path.isdir(tools_dir):
             openocd_roots = [
-                os.path.join(TOOLS_DIR, name)
-                for name in os.listdir(TOOLS_DIR)
+                os.path.join(tools_dir, name)
+                for name in os.listdir(tools_dir)
                 if "openocd" in name.lower()
             ]
             for search_root in openocd_roots:
@@ -157,7 +128,7 @@ class ProjectConfigMixin:
                         return os.path.normpath(os.path.join(root, "openocd.exe"))
         return shutil.which("openocd") or ""
 
-    def scan_cfg_files(self):
+    def scan_cfg_files(self, load_svd=True):
         self._settings_loading = True
         self.cb_cfg_file.blockSignals(True)
         self.cb_cfg_file.clear()
@@ -199,7 +170,7 @@ class ProjectConfigMixin:
                             self.btn_target.setText(f"Target: {display}")
                         self.svd_file_path = str(data.get("svd_path", "") or "").strip()
                         self.restore_breakpoints(data.get("breakpoints", []))
-                        if self.svd_file_path and os.path.exists(self.svd_file_path):
+                        if load_svd and self.svd_file_path and os.path.exists(self.svd_file_path):
                             self.load_svd_file(self.svd_file_path, save=False, announce=False, quiet=True)
                     except:
                         pass

@@ -1,69 +1,45 @@
 import os
-import sys
-import glob
-import json
-import re
-import shutil
-import multiprocessing
-from queue import Empty
 from PyQt6.QtWidgets import (
-    QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
-    QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
-    QAbstractItemView, QInputDialog, QDialog, QApplication,
-    QComboBox, QLabel, QFrame, QTabWidget, QTabBar, QSizePolicy,
-    QPlainTextEdit, QTreeView, QMenu, QCheckBox
+    QTableWidgetItem, QMessageBox
 )
-from PyQt6.QtCore import Qt, QSettings, QTimer, QRect, QPoint, QEvent
-from PyQt6.QtGui import QKeySequence, QShortcut, QFileSystemModel, QTextCursor
+from PyQt6.QtCore import Qt
 
-from core.bandwidth import check_bandwidth_feasibility
-from core.elf import ElfParser
-from core.svd import SvdParser
-from core.types import DebugBreakpoint, SymbolInfo
-from workers.monitor import MonitorEngine
-from workers.flasher import FlashWorker
-from workers.builder import BuildWorker, TOOLS_DIR
-from ui.watch_tree import WatchTreeWidget
-from ui.svd_registers import SvdRegisterPanel
-from ui.theme_manager import ThemeManager
-from ui.components import AutoTableWidget
-from ui.project_tree import ProjectFileIconProvider
-from ui.terminal_panel import TerminalPanel
-from ui.icon_factory import IconFactoryMixin
-from ui.docking import DebugDropOverlay
-from ui.pyocd_targets import PyOCDTargetDialog
-from ui.search_dialog import GlobalSearchDialog
-from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor, create_code_font
 
 class ElfSymbolMixin:
     # ----------------- ELF 解析 -----------------
     def load_elf_symbols(self, elf_path):
+        from core.elf import ElfParser
+
         try:
-            self.current_firmware_path = elf_path
-            self.lbl_title.setText(f" Embedded Tool - {os.path.basename(elf_path)}")
-            
-            # 使用高性能 ElfParser 解析 DWARF 行号索引和符号表
-            self.elf_parser = ElfParser(elf_path)
-            self.all_symbols = self.elf_parser.parse()
-            self.symbol_lookup = {s.name: s for s in self.all_symbols}
-            self._symbol_filter_cache = [
-                (str(s.name or "").lower(), s) for s in self.all_symbols
-            ]
-            self.filter_symbols("")
-            
-            self.statusBar().showMessage(
-                f"Loaded {len(self.all_symbols)} symbols, {len(self.elf_parser.functions)} functions from {os.path.basename(elf_path)}"
-            )
-            self.tree_watch.load_global_types(self.elf_parser.structs_layout)
-            self.refresh_breakpoint_symbol_refs()
-            self.refresh_all_editor_breakpoint_markers()
-            if self.engine and self.engine.isRunning():
-                self.engine.update_elf_path(elf_path)
+            parser = ElfParser(elf_path)
+            symbols = parser.parse()
+            self.apply_elf_symbols(elf_path, parser, symbols)
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to parse ELF symbols:\n{e}")
             self.current_firmware_path = None
             self.symbol_lookup = {}
             self._symbol_filter_cache = []
+
+    def apply_elf_symbols(self, elf_path, parser, symbols):
+        self.current_firmware_path = elf_path
+        self.lbl_title.setText(f" Embedded Tool - {os.path.basename(elf_path)}")
+        self.elf_parser = parser
+        self.all_symbols = list(symbols or [])
+        self.symbol_lookup = {s.name: s for s in self.all_symbols}
+        self._symbol_filter_cache = [
+            (str(s.name or "").lower(), s) for s in self.all_symbols
+        ]
+        self.filter_symbols("")
+
+        function_count = len(getattr(self.elf_parser, "functions", []) or [])
+        self.statusBar().showMessage(
+            f"Loaded {len(self.all_symbols)} symbols, {function_count} functions from {os.path.basename(elf_path)}"
+        )
+        self.tree_watch.load_global_types(getattr(self.elf_parser, "structs_layout", {}))
+        self.refresh_breakpoint_symbol_refs()
+        self.refresh_all_editor_breakpoint_markers()
+        if self.engine and self.engine.isRunning():
+            self.engine.update_elf_path(elf_path)
 
     def filter_symbols(self, txt):
         if not hasattr(self, 'all_symbols'): return

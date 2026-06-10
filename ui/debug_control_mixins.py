@@ -1,42 +1,12 @@
 import html
 import os
-import sys
-import glob
-import json
-import re
-import shutil
-import multiprocessing
 import time
 from datetime import datetime
-from queue import Empty
 from PyQt6.QtWidgets import (
-    QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
-    QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
-    QAbstractItemView, QInputDialog, QDialog, QApplication,
-    QComboBox, QLabel, QFrame, QTabWidget, QTabBar, QSizePolicy,
-    QPlainTextEdit, QTreeView, QMenu, QCheckBox
+    QFileDialog, QMessageBox, QInputDialog
 )
-from PyQt6.QtCore import Qt, QSettings, QTimer, QRect, QPoint, QEvent
-from PyQt6.QtGui import QKeySequence, QShortcut, QFileSystemModel, QTextCursor
+from PyQt6.QtCore import QTimer
 
-from core.bandwidth import check_bandwidth_feasibility
-from core.elf import ElfParser
-from core.svd import SvdParser
-from core.types import DebugBreakpoint, SymbolInfo
-from workers.monitor import MonitorEngine
-from workers.flasher import FlashWorker
-from workers.builder import BuildWorker, TOOLS_DIR
-from ui.watch_tree import WatchTreeWidget
-from ui.svd_registers import SvdRegisterPanel
-from ui.theme_manager import ThemeManager
-from ui.components import AutoTableWidget
-from ui.project_tree import ProjectFileIconProvider
-from ui.terminal_panel import TerminalPanel
-from ui.icon_factory import IconFactoryMixin
-from ui.docking import DebugDropOverlay
-from ui.pyocd_targets import PyOCDTargetDialog
-from ui.search_dialog import GlobalSearchDialog
-from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor, create_code_font
 
 class DebugControlMixin:
     # ----------------- 调试控制命令 -----------------
@@ -190,6 +160,8 @@ class DebugControlMixin:
                 return
 
             self._reset_scope_ipc()
+            from workers.monitor import MonitorEngine
+
             self.engine = MonitorEngine(self.scope_data_queue, config)
             self.engine.sig_status.connect(self.on_monitor_status)
             self.engine.sig_data.connect(self.tree_watch.update_data)
@@ -385,6 +357,8 @@ class DebugControlMixin:
             return False
 
         try:
+            from core.svd import SvdParser
+
             parser = SvdParser()
             device = parser.parse_file(path)
         except Exception as e:
@@ -392,6 +366,10 @@ class DebugControlMixin:
                 QMessageBox.warning(self, "SVD Load Error", f"Failed to parse SVD:\n{e}")
             return False
 
+        self.apply_svd_device(path, parser, device, save=save, announce=announce)
+        return True
+
+    def apply_svd_device(self, path, parser, device, save=False, announce=False):
         self.svd_parser = parser
         self.svd_file_path = path
         if hasattr(self, "svd_panel"):
@@ -403,7 +381,6 @@ class DebugControlMixin:
             self.save_project_settings()
         if announce:
             self.statusBar().showMessage(f"Loaded SVD: {os.path.basename(path)}", 4000)
-        return True
 
     def request_svd_registers(self):
         if self.engine and self.engine.isRunning():

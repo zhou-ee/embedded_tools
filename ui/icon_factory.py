@@ -200,8 +200,19 @@ class IconFactoryMixin:
         name = self._icon_library_name(kind)
         if provider is None or not name:
             return QIcon()
+        color_value = color or self._icon_color_name(accent=accent, warn=warn)
+        cache = getattr(self, "_library_icon_cache", None)
+        if cache is None:
+            cache = {}
+            self._library_icon_cache = cache
+        cache_key = (str(name), str(color_value))
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
         try:
-            return provider.icon(name, color=color or self._icon_color_name(accent=accent, warn=warn))
+            icon = provider.icon(name, color=color_value)
+            cache[cache_key] = icon
+            return icon
         except Exception:
             return QIcon()
 

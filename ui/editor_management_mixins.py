@@ -1,40 +1,12 @@
 import os
-import sys
-import glob
-import json
 import re
-import shutil
-import multiprocessing
 from bisect import bisect_right
-from queue import Empty
 from PyQt6.QtWidgets import (
-    QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
-    QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
-    QAbstractItemView, QInputDialog, QDialog, QApplication,
-    QComboBox, QLabel, QFrame, QTabWidget, QTabBar, QSizePolicy,
-    QPlainTextEdit, QTreeView, QMenu, QCheckBox
+    QFileDialog, QMessageBox, QApplication, QPlainTextEdit
 )
-from PyQt6.QtCore import Qt, QSettings, QTimer, QRect, QPoint, QEvent
-from PyQt6.QtGui import QKeySequence, QShortcut, QFileSystemModel, QTextCursor
+from PyQt6.QtGui import QTextCursor
 
-from core.bandwidth import check_bandwidth_feasibility
-from core.elf import ElfParser
-from core.svd import SvdParser
-from core.types import DebugBreakpoint, SymbolInfo
-from workers.monitor import MonitorEngine
-from workers.flasher import FlashWorker
-from workers.builder import BuildWorker, TOOLS_DIR
-from ui.watch_tree import WatchTreeWidget
-from ui.svd_registers import SvdRegisterPanel
-from ui.theme_manager import ThemeManager
-from ui.components import AutoTableWidget
-from ui.project_tree import ProjectFileIconProvider
-from ui.terminal_panel import TerminalPanel
-from ui.icon_factory import IconFactoryMixin
-from ui.docking import DebugDropOverlay
-from ui.pyocd_targets import PyOCDTargetDialog
-from ui.search_dialog import GlobalSearchDialog
-from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor, create_code_font
+from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor
 
 
 SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -173,7 +145,7 @@ class EditorManagementMixin:
             if elf_file:
                 self.load_elf_symbols(elf_file)
 
-    def open_project_folder(self, folder):
+    def open_project_folder(self, folder, load_symbols=True, load_svd=True):
         folder = os.path.normpath(str(folder or "").strip())
         if not folder or not os.path.isdir(folder):
             return False
@@ -204,14 +176,15 @@ class EditorManagementMixin:
         if hasattr(self, "terminal_panel"):
             self.terminal_panel.set_working_directory(self.project_dir)
 
-        self.scan_cfg_files()
+        self.scan_cfg_files(load_svd=load_svd)
         self.save_app_preset_settings()
         if hasattr(self, "restart_clangd_for_project"):
             self.restart_clangd_for_project()
 
-        elf_file = self.get_latest_elf()
-        if elf_file:
-            self.load_elf_symbols(elf_file)
+        if load_symbols:
+            elf_file = self.get_latest_elf()
+            if elf_file:
+                self.load_elf_symbols(elf_file)
         return True
 
     def on_file_double_clicked(self, index):
@@ -674,6 +647,8 @@ class EditorManagementMixin:
         self.update_find_results()
 
     def open_global_search(self, replace_mode=False):
+        from ui.search_dialog import GlobalSearchDialog
+
         seed = self._current_search_seed()
         dialog = GlobalSearchDialog(self, replace_mode=replace_mode, query=seed)
         dialog.exec()

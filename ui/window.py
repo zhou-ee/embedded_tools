@@ -1,42 +1,18 @@
 ﻿import os
 import sys
-import glob
-import json
-import re
-import shutil
 import multiprocessing
-from queue import Empty
 from PyQt6.QtWidgets import (
-    QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
-    QFileDialog, QTableWidgetItem, QMessageBox, QSplitter, QLineEdit,
-    QAbstractItemView, QInputDialog, QDialog, QApplication,
-    QComboBox, QLabel, QFrame, QTabWidget, QTabBar, QSizePolicy,
-    QPlainTextEdit, QTreeView, QMenu, QCheckBox
+    QMainWindow, QWidget, QApplication, QTabBar
 )
 from PyQt6.QtCore import Qt, QSettings, QTimer, QRect, QPoint, QEvent
-from PyQt6.QtGui import QKeySequence, QShortcut, QFileSystemModel, QTextCursor
+from PyQt6.QtGui import QKeySequence, QShortcut
 
-from core.bandwidth import check_bandwidth_feasibility
-from core.elf import ElfParser
-from core.svd import SvdParser
-from core.types import DebugBreakpoint, SymbolInfo
-from workers.monitor import MonitorEngine
-from workers.flasher import FlashWorker
-from workers.builder import BuildWorker, TOOLS_DIR
-from ui.watch_tree import WatchTreeWidget
-from ui.svd_registers import SvdRegisterPanel
-from ui.theme_manager import ThemeManager
-from ui.components import AutoTableWidget
-from ui.project_tree import ProjectFileIconProvider
-from ui.terminal_panel import TerminalPanel
 from ui.icon_factory import IconFactoryMixin
 from ui.workspace_mixins import DebugPaneMixin, EditorPaneMixin, ToolWindowMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
 
 
-from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor, create_code_font
+from ui.code_editor import CodeEditor
 from ui.docking import DebugDropOverlay
-from ui.pyocd_targets import PyOCDTargetDialog
-from ui.search_dialog import GlobalSearchDialog
 from core.runtime_paths import ensure_user_config_dir
 from core.editor_preferences import load_editor_preferences
 
