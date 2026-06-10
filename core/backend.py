@@ -7,6 +7,8 @@ import time
 import socket
 import re
 
+from core.process_utils import hidden_subprocess_kwargs
+
 # pyOCD loads on first use so startup stays light and missing pyOCD cannot crash the app.
 ConnectHelper = None
 TransferError = Exception
@@ -355,15 +357,12 @@ class OpenOCDBackend:
             cmd += ["-s", script_dir_2]
 
         try:
-            startupinfo = subprocess.STARTUPINFO() if os.name == 'nt' else None
-            if startupinfo: startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             self.proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 stdin=subprocess.DEVNULL,
-                startupinfo=startupinfo,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+                **hidden_subprocess_kwargs(),
             )
             
             # 等待 1.5 秒确保 OpenOCD 启动及占用 USB 设备完毕

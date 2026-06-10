@@ -660,6 +660,7 @@ class DiagnosticTooltipPopup(QFrame):
 class CodeEditor(QPlainTextEdit):
     sig_breakpoint_toggled = pyqtSignal(object, int)
     sig_jump_requested = pyqtSignal(object, str)
+    sig_add_watch_requested = pyqtSignal(object, str)
     sig_navigation_requested = pyqtSignal(str)
     sig_zoom_requested = pyqtSignal(int)
 
@@ -985,6 +986,20 @@ class CodeEditor(QPlainTextEdit):
                 return
         super().mousePressEvent(event)
 
+    def contextMenuEvent(self, event):
+        pos = event.pos()
+        word = self.watch_word_at_position(pos)
+        try:
+            menu = self.createStandardContextMenu(pos)
+        except TypeError:
+            menu = self.createStandardContextMenu()
+        if word:
+            menu.addSeparator()
+            action = menu.addAction(f"Add '{word}' to Watch")
+            action.triggered.connect(lambda _checked=False, w=word: self.sig_add_watch_requested.emit(self, w))
+        menu.exec(event.globalPos())
+        menu.deleteLater()
+
     def mouseMoveEvent(self, event):
         self._last_mouse_pos = event.position().toPoint()
         modifiers = event.modifiers() | QApplication.keyboardModifiers()
@@ -1083,6 +1098,16 @@ class CodeEditor(QPlainTextEdit):
         cursor = self.cursorForPosition(pos)
         cursor.select(QTextCursor.SelectionType.WordUnderCursor)
         return cursor.selectedText().strip()
+
+    def watch_word_at_position(self, pos):
+        if not self.viewport().rect().contains(pos):
+            return ""
+        cursor = self.cursorForPosition(pos)
+        cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+        word = cursor.selectedText().strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", word or ""):
+            return ""
+        return word
 
     def jump_word_at_position(self, pos):
         if not self.viewport().rect().contains(pos):

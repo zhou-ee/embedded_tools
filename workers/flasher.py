@@ -7,6 +7,8 @@ import base64
 import html
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from core.process_utils import hidden_subprocess_kwargs
+
 ConnectHelper = None
 FileProgrammer = None
 PYOCD_AVAILABLE = None
@@ -219,7 +221,7 @@ class FlashWorker(QThread):
             process = subprocess.Popen(
                 full_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding='utf-8', errors='replace',
-                creationflags=0x08000000 if sys.platform == 'win32' else 0
+                **hidden_subprocess_kwargs(),
             )
             self._process = process
 
@@ -255,7 +257,7 @@ class FlashWorker(QThread):
             process = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding='utf-8', errors='replace', bufsize=1,
-                creationflags=0x08000000 if sys.platform == 'win32' else 0
+                **hidden_subprocess_kwargs(),
             )
             self._process = process
             for line in process.stdout:

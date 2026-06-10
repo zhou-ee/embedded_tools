@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 
+from core.process_utils import hidden_subprocess_kwargs
 from core.runtime_paths import get_app_root_dir, get_source_root_dir
 
 
@@ -53,7 +54,7 @@ def format_source_text(path, text, fallback_style="LLVM", timeout=10):
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            **hidden_subprocess_kwargs(),
         )
     except Exception as exc:
         return False, text, str(exc)

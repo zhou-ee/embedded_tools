@@ -261,6 +261,7 @@ class EditorManagementMixin:
         )
         editor.sig_breakpoint_toggled.connect(self.on_editor_breakpoint_toggled)
         editor.sig_jump_requested.connect(self.on_editor_jump_requested)
+        editor.sig_add_watch_requested.connect(self.on_editor_add_watch_requested)
         editor.sig_navigation_requested.connect(self.on_editor_navigation_requested)
         editor.sig_zoom_requested.connect(self.zoom_editors)
 
@@ -338,6 +339,25 @@ class EditorManagementMixin:
 
     def on_editor_changed(self, editor):
         self.on_editor_modification_changed(editor, editor.document().isModified())
+
+    def on_editor_add_watch_requested(self, editor, word):
+        name = str(word or "").strip()
+        if not name:
+            return
+        if editor is not None:
+            self._remember_active_editor(editor)
+        symbol = self.symbol_lookup.get(name) if getattr(self, "symbol_lookup", None) else None
+        if symbol is None:
+            self.statusBar().showMessage(
+                f"Cannot add '{name}' to Watch: no global/static debug symbol found.",
+                3500,
+            )
+            return
+        self.tree_watch.add_symbol(symbol)
+        self.sync_engine_targets()
+        if hasattr(self, "show_watch_tool_window"):
+            self.show_watch_tool_window()
+        self.statusBar().showMessage(f"Added '{name}' to Watch.", 2500)
 
     def close_editor_tab(self, pane, index):
         if pane not in self.editor_panes or index < 0 or index >= pane.count():

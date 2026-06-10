@@ -8,6 +8,7 @@ from urllib.parse import unquote, urlparse
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+from core.process_utils import hidden_subprocess_kwargs
 from core.runtime_paths import get_app_root_dir, get_source_root_dir
 
 
@@ -240,7 +241,6 @@ class ClangdClient(QObject):
                 user_profile, local_app_data = _write_clangd_user_config(preferences)
                 env["USERPROFILE"] = user_profile
                 env["LOCALAPPDATA"] = local_app_data
-            creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             self.process = subprocess.Popen(
                 args,
                 cwd=project_dir,
@@ -248,7 +248,7 @@ class ClangdClient(QObject):
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                creationflags=creationflags,
+                **hidden_subprocess_kwargs(hidden_console=True),
             )
         except Exception as exc:
             self.process = None

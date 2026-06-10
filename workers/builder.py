@@ -6,6 +6,7 @@ import shlex
 import html
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from core.process_utils import hidden_subprocess_kwargs
 from core.runtime_paths import get_app_root_dir, get_source_root_dir, get_tools_dir
 
 
@@ -61,7 +62,7 @@ class BuildWorker(QThread):
             cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace",
-            creationflags=0x08000000 if os.name == "nt" else 0
+            **hidden_subprocess_kwargs(),
         )
         for line in process.stdout:
             line_html = html.escape(line.rstrip("\n")).replace(" ", "&nbsp;") + "<br>"

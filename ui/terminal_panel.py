@@ -7,6 +7,8 @@ from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QTextCursor
 from PyQt6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QVBoxLayout, QWidget
 
+from core.process_utils import hidden_subprocess_kwargs
+
 
 def create_terminal_font(point_size=10):
     preferred_families = ["JetBrains Mono", "Cascadia Mono", "Consolas", "Courier New"]
@@ -201,11 +203,6 @@ class _PipeShellSession:
             return
 
         if os.name == "nt":
-            creationflags = subprocess.CREATE_NO_WINDOW
-        else:
-            creationflags = 0
-
-        if os.name == "nt":
             args = [program, *base_args, command]
         else:
             args = [program, *base_args, command]
@@ -218,7 +215,7 @@ class _PipeShellSession:
                 stderr=subprocess.STDOUT,
                 cwd=cwd,
                 bufsize=0,
-                creationflags=creationflags,
+                **hidden_subprocess_kwargs(),
             )
         except Exception as exc:
             self.on_error(str(exc))

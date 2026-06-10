@@ -2,9 +2,12 @@ import os
 import subprocess
 import shutil
 
+from core.process_utils import hidden_subprocess_kwargs
+
+
 class ARMDemangler:
     def __init__(self, tool_path=None):
-        # 如果提供了具体的编译器 bin 目录，我们首先尝试在同目录下寻找 arm-none-eabi-c++filt
+        # Prefer the tool from the selected ARM GCC bin directory when possible.
         self.tool = None
         if tool_path:
             possible_tool = os.path.join(tool_path, "arm-none-eabi-c++filt")
@@ -30,7 +33,8 @@ class ARMDemangler:
         try:
             process = subprocess.Popen(
                 [self.tool, '--format', 'gnu-v3'],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                **hidden_subprocess_kwargs(),
             )
             stdout, stderr = process.communicate(input=input_data)
             if process.returncode != 0:
