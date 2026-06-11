@@ -475,6 +475,10 @@ class ClangdIntegrationMixin:
         editor = self.find_open_editor_exact(path) if path else None
         if not editor:
             return
+        payload_version = int(payload.get("version", 0) or 0)
+        current_version = int(getattr(editor, "_clangd_version", 0) or 0)
+        if payload_version and current_version and payload_version < current_version:
+            return
         preferences = getattr(self, "editor_preferences", None)
         if preferences is not None and not bool(getattr(preferences, "diagnostics_enabled", True)):
             if hasattr(editor, "clear_diagnostics"):

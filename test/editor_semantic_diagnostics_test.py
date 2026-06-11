@@ -19,6 +19,15 @@ class _ClangdDecoder(ClangdIntegrationMixin):
     pass
 
 
+class _DiagnosticsReceiver(ClangdIntegrationMixin):
+    def __init__(self, editor, path):
+        self.editor = editor
+        self.path = os.path.normpath(path)
+
+    def find_open_editor_exact(self, path):
+        return self.editor if os.path.normpath(path) == self.path else None
+
+
 class EditorSemanticDiagnosticsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -61,6 +70,41 @@ class EditorSemanticDiagnosticsTest(unittest.TestCase):
         highlighted = editor.toPlainText()[diagnostic["start"]:diagnostic["start"] + diagnostic["length"]]
         self.assertEqual(highlighted, "0")
         self.assertEqual(diagnostic["lsp_length"], 0)
+
+    def test_stale_versioned_diagnostics_are_ignored(self):
+        editor = CodeEditor()
+        editor.setPlainText("int main(void) { return 0; }\n")
+        editor._clangd_version = 4
+        receiver = _DiagnosticsReceiver(editor, r"C:\project\main.c")
+
+        receiver.on_clangd_diagnostics_result({
+            "path": r"C:\project\main.c",
+            "version": 3,
+            "diagnostics": [{
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": {"line": 0, "character": 3},
+                },
+                "severity": 1,
+                "message": "stale",
+            }],
+        })
+        self.assertEqual(editor.diagnostic_ranges, [])
+
+        receiver.on_clangd_diagnostics_result({
+            "path": r"C:\project\main.c",
+            "version": 4,
+            "diagnostics": [{
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": {"line": 0, "character": 3},
+                },
+                "severity": 1,
+                "message": "current",
+            }],
+        })
+        self.assertEqual(len(editor.diagnostic_ranges), 1)
+        self.assertEqual(editor.diagnostic_ranges[0]["message"], "current")
 
 
 if __name__ == "__main__":
