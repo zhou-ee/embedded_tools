@@ -6,6 +6,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QBrush
 from core.types import SymbolInfo, SymbolMember
 from core.decoder import DataDecoder
+from core.watch_expressions import validate_watch_expression
 from ui.components import ProportionalColumnController
 
 
@@ -13,6 +14,7 @@ class WatchTreeWidget(QTreeWidget):
     sig_targets_changed = pyqtSignal()
     sig_memory_write_req = pyqtSignal(int, bytes)
     AUTO_REFRESH_ROLE = Qt.ItemDataRole.UserRole + 10
+    sig_expression_add_requested = pyqtSignal(str)
     sig_add_to_scope = pyqtSignal(object)  # 传递 (abs_addr, node_info) 元组
 
     def __init__(self, parent=None):
@@ -47,6 +49,13 @@ class WatchTreeWidget(QTreeWidget):
         super().showEvent(event)
         self._column_controller.resize_to_viewport()
         self._column_controller.schedule_resize_to_viewport()
+
+    def _is_expression_symbol(self, sym):
+        return str(getattr(sym, "watch_kind", "") or "") == "expression"
+
+    def _expression_key(self, sym):
+        expr = str(getattr(sym, "expression", "") or getattr(sym, "name", "") or "").strip()
+        return f"expr:{expr}"
 
     def _get_color(self, role):
         app = QApplication.instance()
@@ -130,22 +139,29 @@ class WatchTreeWidget(QTreeWidget):
 
         enabled = bool(enabled)
         sym = root.data(0, Qt.ItemDataRole.UserRole)
+        is_expression = self._is_expression_symbol(sym)
+        if is_expression:
+            enabled = False
         if sym:
             setattr(sym, "auto_refresh", enabled)
 
         self._updating_auto_refresh = True
         try:
             root.setData(0, self.AUTO_REFRESH_ROLE, enabled)
-            root.setToolTip(
-                0,
-                "Auto refreshes at 5 Hz while the target is running."
-                if enabled else
-                "Refreshes when the target is halted by a breakpoint or Halt."
-            )
-            root.setCheckState(
-                0,
-                Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked
-            )
+            if is_expression:
+                root.setToolTip(0, "GDB expression. Addressable scalar expressions refresh live after validation.")
+                root.setData(0, Qt.ItemDataRole.CheckStateRole, None)
+            else:
+                root.setToolTip(
+                    0,
+                    "Auto refreshes at 5 Hz while the target is running."
+                    if enabled else
+                    "Refreshes when the target is halted by a breakpoint or Halt."
+                )
+                root.setCheckState(
+                    0,
+                    Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked
+                )
         finally:
             self._updating_auto_refresh = False
 
@@ -154,6 +170,9 @@ class WatchTreeWidget(QTreeWidget):
 
     def _on_item_changed(self, item, column):
         if self._updating_auto_refresh or column != 0 or item.parent():
+            return
+        if self._is_expression_symbol(item.data(0, Qt.ItemDataRole.UserRole)):
+            self._set_auto_refresh(item, False, emit=True)
             return
         self._set_auto_refresh(
             item,
@@ -198,12 +217,17 @@ class WatchTreeWidget(QTreeWidget):
 
     def add_symbol(self, sym: SymbolInfo):
         for s in self.watch_symbols:
-            if s.addr == sym.addr: return
+            if self._is_expression_symbol(s) and self._is_expression_symbol(sym):
+                if self._expression_key(s) == self._expression_key(sym):
+                    return False
+            elif s.addr == sym.addr:
+                return False
         if not hasattr(sym, "auto_refresh"):
             setattr(sym, "auto_refresh", False)
         self.watch_symbols.append(sym)
         root_item = QTreeWidgetItem([sym.name, sym.type_name, "-", "-"])
-        root_item.setFlags(root_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        if not self._is_expression_symbol(sym):
+            root_item.setFlags(root_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
         root_item.setData(0, Qt.ItemDataRole.UserRole, sym)
         self._set_auto_refresh(
             root_item,
@@ -213,6 +237,25 @@ class WatchTreeWidget(QTreeWidget):
         self.addTopLevelItem(root_item)
         self._build_tree(root_item, sym.members)
         self.sig_targets_changed.emit()  # type: ignore
+        return True
+
+    def add_expression(self, expression):
+        expr = str(expression or "").strip()
+        if not expr:
+            return False
+        valid, _ = validate_watch_expression(expr)
+        if not valid:
+            return False
+        sym = SymbolInfo(
+            name=expr,
+            addr=0,
+            size=0,
+            type_name="gdb expr",
+            watch_kind="expression",
+            expression=expr,
+            auto_refresh=True,
+        )
+        return self.add_symbol(sym)
 
     def _build_tree(self, parent_item, members):
         # 如果父节点是 STL 容器，我们不需要也不应该在树结构中构建其原始 DWARF 内部结构成员
@@ -233,10 +276,42 @@ class WatchTreeWidget(QTreeWidget):
         for i in range(self.topLevelItemCount()):
             root_item = self.topLevelItem(i)
             sym = root_item.data(0, Qt.ItemDataRole.UserRole)
+            if self._is_expression_symbol(sym):
+                self._update_expression_node(root_item, data_map.get(self._expression_key(sym)))
+                continue
             raw_data = data_map.get(sym.addr)
             if raw_data is not None:
                 self._update_node(root_item, raw_data, 0, sym.addr, data_map,
                                   stl_map)
+
+    def _update_expression_node(self, item, payload):
+        if payload is None:
+            return
+        if not isinstance(payload, dict):
+            item.setText(2, str(payload))
+            item.setText(3, "")
+            item.setData(2, Qt.ItemDataRole.ForegroundRole, None)
+            return
+
+        value = str(payload.get("value", "") or "")
+        hex_value = str(payload.get("hex", "") or "")
+        type_name = str(payload.get("type_name", "") or "")
+        error = str(payload.get("error", "") or "")
+        if error:
+            if value and value != "-":
+                item.setText(2, value)
+            else:
+                item.setText(2, error)
+            item.setText(3, hex_value)
+            item.setForeground(2, self._get_color("gray_tag"))
+            if type_name:
+                item.setText(1, type_name)
+        else:
+            item.setText(2, value if value else "-")
+            item.setText(3, hex_value)
+            if type_name:
+                item.setText(1, type_name)
+            item.setData(2, Qt.ItemDataRole.ForegroundRole, None)
 
     def update_status(self, text):
         for i in range(self.topLevelItemCount()):
@@ -587,13 +662,21 @@ class WatchTreeWidget(QTreeWidget):
         item = self.itemAt(pos)
         if item:
             self.setCurrentItem(item)
+        m.addAction("Add Watch Expression...", self._add_expression_dialog)
+        m.addAction("Add Address...", self._add_address_dialog)
+        if m.actions():
+            m.addSeparator()
         if item:
             node_info = item.data(0, Qt.ItemDataRole.UserRole)
             if node_info:
                 abs_addr = item.data(0, Qt.ItemDataRole.UserRole + 3)
                 
                 # 只允许对没有子成员的叶子节点进行示波器采集，且必须拥有合法的物理内存地址
-                if not getattr(node_info, 'members', []) and abs_addr is not None:
+                if (
+                    not self._is_expression_symbol(node_info)
+                    and not getattr(node_info, 'members', [])
+                    and abs_addr is not None
+                ):
                     m.addAction("Add to Oscilloscope",
                                 lambda: self.sig_add_to_scope.emit(
                                     (abs_addr, node_info)))
@@ -607,6 +690,7 @@ class WatchTreeWidget(QTreeWidget):
             auto_action = refresh_menu.addAction("Auto Refresh While Running (5 Hz)")
             auto_action.setCheckable(True)
             auto_action.setChecked(self._is_auto_refresh_enabled(item))
+            auto_action.setEnabled(not self._is_expression_symbol(item.data(0, Qt.ItemDataRole.UserRole)))
             auto_action.triggered.connect(
                 lambda checked=False, it=item: self._set_auto_refresh(it, checked)
             )
@@ -641,6 +725,25 @@ class WatchTreeWidget(QTreeWidget):
                                                           child_member.members)
             item.setExpanded(True)
             self.sig_targets_changed.emit()  # type: ignore
+
+    def _add_expression_dialog(self):
+        text, ok = QInputDialog.getText(
+            self,
+            "Add Watch Expression",
+            "Variable, C/C++ expression, or address:",
+        )
+        if ok:
+            self.sig_expression_add_requested.emit(str(text or ""))
+
+    def _add_address_dialog(self):
+        text, ok = QInputDialog.getText(
+            self,
+            "Add Address",
+            "Address or typed address:",
+            text="uint32_t@0x20000000",
+        )
+        if ok:
+            self.sig_expression_add_requested.emit(str(text or ""))
 
     def _remove_item(self):
         item = self.currentItem()

@@ -348,10 +348,8 @@ class EditorManagementMixin:
             self._remember_active_editor(editor)
         symbol = self.symbol_lookup.get(name) if getattr(self, "symbol_lookup", None) else None
         if symbol is None:
-            self.statusBar().showMessage(
-                f"Cannot add '{name}' to Watch: no global/static debug symbol found.",
-                3500,
-            )
+            if hasattr(self, "add_watch_expression"):
+                self.add_watch_expression(name)
             return
         self.tree_watch.add_symbol(symbol)
         self.sync_engine_targets()

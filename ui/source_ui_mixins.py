@@ -452,6 +452,30 @@ class SourceUiMixin:
         self.right_tool_tabs.tabBar().hide()
 
         # -- Right Panel (Watch Tree) --
+        self.watch_widget = QWidget()
+        watch_layout = QVBoxLayout(self.watch_widget)
+        watch_layout.setContentsMargins(0, 0, 0, 0)
+        watch_layout.setSpacing(0)
+
+        watch_expr_bar = QHBoxLayout()
+        watch_expr_bar.setContentsMargins(6, 5, 6, 5)
+        watch_expr_bar.setSpacing(5)
+        self.le_watch_expr = QLineEdit()
+        self.le_watch_expr.setObjectName("WatchExpressionInput")
+        self.le_watch_expr.setPlaceholderText("Watch: variable, namespace::name, 0x20000000, float@0x20000000")
+        self.le_watch_expr.setToolTip(
+            "Add a variable, C/C++ expression, or typed address, e.g. "
+            "namespace::name, 0x20000000, float@0x20000000, *(uint32_t*)0x20000000."
+        )
+        self.le_watch_expr.returnPressed.connect(self.add_watch_expression_from_input)
+        watch_expr_bar.addWidget(self.le_watch_expr, 1)
+
+        self.btn_add_watch_expr = QPushButton("Add")
+        self.btn_add_watch_expr.setToolTip("Add variable, expression, or address to Watch")
+        self.btn_add_watch_expr.clicked.connect(self.add_watch_expression_from_input)
+        watch_expr_bar.addWidget(self.btn_add_watch_expr)
+        watch_layout.addLayout(watch_expr_bar)
+
         self.tree_watch = WatchTreeWidget()
         self.tree_watch.setObjectName("WatchToolWindow")
         self.tree_watch.setMinimumWidth(150)
@@ -459,7 +483,9 @@ class SourceUiMixin:
         self.tree_watch.sig_targets_changed.connect(self.sync_engine_targets)
         self.tree_watch.sig_memory_write_req.connect(self.on_memory_write)
         self.tree_watch.sig_add_to_scope.connect(self.add_to_scope_from_tree)
-        self.watch_tool_frame = self.register_tool_window("watch", "Watch", self.tree_watch, "watch", "right")
+        self.tree_watch.sig_expression_add_requested.connect(self.add_watch_expression)
+        watch_layout.addWidget(self.tree_watch, 1)
+        self.watch_tool_frame = self.register_tool_window("watch", "Watch", self.watch_widget, "watch", "right")
         self.svd_tool_frame = self.register_tool_window("svd", "Peripheral Registers", self.svd_panel, "peripheral", "right")
         self.right_splitter.addWidget(self.right_tool_tabs)
 

@@ -7,6 +7,14 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import QTimer
 
+from core.watch_expressions import (
+    is_scoped_symbol_name,
+    normalize_watch_expression,
+    parse_watch_address_expression,
+    resolve_watch_member_expression,
+    validate_watch_expression,
+)
+
 
 class DebugControlMixin:
     # ----------------- 调试控制命令 -----------------
@@ -323,6 +331,86 @@ class DebugControlMixin:
     def sync_engine_targets(self):
         if self.engine and self.engine.isRunning():
             self.engine.update_targets(self.tree_watch.get_watch_symbols())
+
+    def add_watch_expression_from_input(self):
+        editor = getattr(self, "le_watch_expr", None)
+        expr = editor.text().strip() if editor is not None else ""
+        if self.add_watch_expression(expr) and editor is not None:
+            editor.clear()
+
+    def add_watch_expression(self, expression):
+        expr = normalize_watch_expression(expression)
+        if not expr:
+            return False
+
+        symbol, resolve_error = self._resolve_watch_expression_symbol(expr)
+        if resolve_error:
+            QMessageBox.warning(self, "Invalid Watch Expression", resolve_error)
+            self.statusBar().showMessage(f"Invalid Watch expression: {resolve_error}", 3500)
+            return False
+        if symbol is not None:
+            added = self.tree_watch.add_symbol(symbol)
+            self.sync_engine_targets()
+            if hasattr(self, "show_watch_tool_window"):
+                self.show_watch_tool_window()
+            if added:
+                self.statusBar().showMessage(f"Added variable '{expr}' to Watch.", 2500)
+            else:
+                self.statusBar().showMessage(f"'{expr}' is already in Watch.", 2500)
+            return bool(added)
+
+        address_symbol, address_error = parse_watch_address_expression(
+            expr,
+            getattr(self, "symbol_lookup", None) or {},
+        )
+        if address_error:
+            QMessageBox.warning(self, "Invalid Watch Address", address_error)
+            self.statusBar().showMessage(f"Invalid Watch address: {address_error}", 3500)
+            return False
+        if address_symbol is not None:
+            added = self.tree_watch.add_symbol(address_symbol)
+            self.sync_engine_targets()
+            if hasattr(self, "show_watch_tool_window"):
+                self.show_watch_tool_window()
+            if added:
+                self.statusBar().showMessage(f"Added address '{expr}' to Watch.", 2500)
+            else:
+                self.statusBar().showMessage(f"'{expr}' is already in Watch.", 2500)
+            return bool(added)
+
+        valid, reason = validate_watch_expression(expr)
+        if not valid:
+            QMessageBox.warning(self, "Invalid Watch Expression", reason)
+            self.statusBar().showMessage(f"Invalid Watch expression: {reason}", 3500)
+            return False
+
+        added = self.tree_watch.add_expression(expr)
+        self.sync_engine_targets()
+        if hasattr(self, "show_watch_tool_window"):
+            self.show_watch_tool_window()
+        if added:
+            self.statusBar().showMessage(
+                f"Added GDB expression '{expr}' to Watch.",
+                3000,
+            )
+        else:
+            self.statusBar().showMessage(f"'{expr}' is already in Watch.", 2500)
+        return bool(added)
+
+    def _resolve_watch_expression_symbol(self, expression):
+        expr = normalize_watch_expression(expression)
+        lookup = getattr(self, "symbol_lookup", None) or {}
+        member_symbol, member_error = resolve_watch_member_expression(expr, lookup)
+        if member_symbol is not None or member_error:
+            return member_symbol, member_error
+        if not is_scoped_symbol_name(expr):
+            return None, ""
+        symbol = lookup.get(expr)
+        if symbol is not None:
+            return symbol, ""
+        if expr.startswith("::"):
+            return lookup.get(expr[2:]), ""
+        return None, ""
 
     def sync_svd_plan(self):
         if self.engine and self.engine.isRunning() and hasattr(self, "svd_panel"):

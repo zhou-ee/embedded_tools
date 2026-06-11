@@ -25,6 +25,8 @@ class SymbolInfo:
     source_file: str = ""
     source_line: int = 0
     auto_refresh: bool = False
+    watch_kind: str = "memory"
+    expression: str = ""
 
     def __repr__(self):
         return f"<Sym: {self.name} ({self.type_name}) @ {hex(self.addr)}>"

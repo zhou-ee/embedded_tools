@@ -13,7 +13,8 @@ if base_dir not in sys.path:
 
 from core.backend import create_backend
 from core.conditions import ConditionError, SafeConditionEvaluator
-from core.types import DebugBreakpoint
+from core.decoder import DataDecoder
+from core.types import DebugBreakpoint, SymbolInfo
 
 CMD_STOP = 'STOP'
 CMD_CONNECT = 'CONNECT'
@@ -43,6 +44,7 @@ MEMORY_READ_OVERHEAD_BYTES = 375
 MEMORY_MIN_MERGE_GAP = 16
 MEMORY_MAX_MERGE_GAP = 512
 MEMORY_MAX_BLOCK_BYTES = 4096
+EXPRESSION_MAX_LIVE_READ_BYTES = 8
 
 
 class MonitorProcess(multiprocessing.Process):
@@ -71,6 +73,10 @@ class MonitorProcess(multiprocessing.Process):
         self._ignore_break_once = {}
         self._condition_eval = SafeConditionEvaluator()
         self._svd_plan = []
+        self._gdb_evaluator = None
+        self._gdb_retry_time = 0.0
+        self._gdb_last_error = ""
+        self._expression_infos = {}
 
     def _merge_policy_for_freq(self, freq_hz):
         freq = max(1.0, float(freq_hz or 1.0))
@@ -92,6 +98,8 @@ class MonitorProcess(multiprocessing.Process):
     def _build_memory_blocks(self, symbols, freq_hz, min_size=1, default_size=4):
         entries = []
         for sym in symbols or []:
+            if self._is_expression_target(sym):
+                continue
             try:
                 addr = int(getattr(sym, "addr"))
             except (TypeError, ValueError):
@@ -147,6 +155,12 @@ class MonitorProcess(multiprocessing.Process):
             except:
                 pass
             self.backend = None
+        if self._gdb_evaluator is not None:
+            try:
+                self._gdb_evaluator.close()
+            except:
+                pass
+            self._gdb_evaluator = None
         self._temp_breakpoints.clear()
         self._suspended_breakpoints.clear()
         self._held_break_addr = None
@@ -188,14 +202,35 @@ class MonitorProcess(multiprocessing.Process):
     def _invalidate_watch_blocks(self):
         self._watch_blocks_dirty = True
 
+    def _prune_expression_infos(self):
+        active_keys = {self._expression_key(sym) for sym in self._watch_expression_targets()}
+        self._expression_infos = {
+            key: info for key, info in self._expression_infos.items()
+            if key in active_keys
+        }
+
+    def _is_expression_target(self, sym):
+        return str(getattr(sym, "watch_kind", "") or "") == "expression"
+
+    def _expression_key(self, sym):
+        expr = str(getattr(sym, "expression", "") or getattr(sym, "name", "") or "").strip()
+        return f"expr:{expr}"
+
+    def _watch_memory_targets(self):
+        return [sym for sym in self._targets if not self._is_expression_target(sym)]
+
+    def _watch_expression_targets(self):
+        return [sym for sym in self._targets if self._is_expression_target(sym)]
+
     def _update_watch_blocks(self, watch_interval):
+        memory_targets = self._watch_memory_targets()
         auto_targets = [
-            sym for sym in self._targets
+            sym for sym in memory_targets
             if bool(getattr(sym, "auto_refresh", False))
         ]
         freq = 1.0 / max(0.001, float(watch_interval or 0.2))
         self._watch_blocks_all = self._build_memory_blocks(
-            self._targets,
+            memory_targets,
             freq,
             min_size=1,
             default_size=4,
@@ -212,6 +247,228 @@ class MonitorProcess(multiprocessing.Process):
         if self._watch_blocks_dirty:
             self._update_watch_blocks(watch_interval)
         return self._watch_blocks_all if is_halted else self._watch_blocks_auto
+
+    def _close_gdb_evaluator(self):
+        if self._gdb_evaluator is None:
+            return
+        try:
+            self._gdb_evaluator.close()
+        except:
+            pass
+        self._gdb_evaluator = None
+
+    def _clear_expression_infos(self):
+        self._expression_infos = {}
+
+    def _ensure_gdb_evaluator(self, force=False):
+        if str(self.backend_config.get("backend", "") or "").lower() != "openocd":
+            self._gdb_last_error = "GDB expressions currently require the OpenOCD backend."
+            return None
+        elf_path = self._elf_path or str(self.backend_config.get("elf_path", "") or "")
+        if not elf_path or not os.path.exists(elf_path):
+            self._gdb_last_error = "Load an ELF file before evaluating GDB expressions."
+            return None
+        if self._gdb_evaluator is not None and self._gdb_evaluator.is_running():
+            return self._gdb_evaluator
+
+        now = time.perf_counter()
+        if not force and now < self._gdb_retry_time:
+            return None
+
+        try:
+            from core.gdb_evaluator import GdbExpressionEvaluator
+            evaluator = GdbExpressionEvaluator(elf_path=elf_path, port=3333)
+            if evaluator.connect():
+                self._gdb_evaluator = evaluator
+                self._gdb_last_error = ""
+                return evaluator
+            self._gdb_last_error = evaluator.last_error or "Failed to connect GDB to OpenOCD."
+            evaluator.close()
+        except Exception as exc:
+            self._gdb_last_error = str(exc)
+        self._gdb_retry_time = time.perf_counter() + 3.0
+        return None
+
+    def _is_live_readable_expression(self, info):
+        try:
+            size = int(info.get("size", 0) or 0)
+            address = info.get("address")
+            if address is None:
+                address = info.get("addr")
+            address = int(address)
+        except (TypeError, ValueError):
+            return False
+        if address <= 0 or size <= 0 or size > EXPRESSION_MAX_LIVE_READ_BYTES:
+            return False
+        type_name = str(info.get("type_name", "") or "").lower()
+        if any(token in type_name for token in ("class ", "struct ", "union ")):
+            return False
+        if "[" in type_name or "]" in type_name:
+            return False
+        return True
+
+    def _decode_expression_memory(self, info, raw_data):
+        address = int(info.get("address") or info.get("addr") or 0)
+        size = int(info.get("size", 0) or 0)
+        type_name = str(info.get("type_name", "") or "unknown")
+        expr = str(info.get("expression", "") or "")
+        symbol = SymbolInfo(expr, address, size, type_name)
+        value, hex_value = DataDecoder.decode_val(raw_data[:size], symbol)
+        return {
+            "ok": True,
+            "value": value,
+            "hex": hex_value,
+            "error": "",
+            "type_name": type_name,
+            "address": address,
+            "live": True,
+        }
+
+    def _read_expression_memory(self, info):
+        try:
+            address = int(info.get("address") or info.get("addr") or 0)
+            size = int(info.get("size", 0) or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "value": "", "error": "Expression address is invalid."}
+        if not self.backend or not self.backend.is_connected():
+            return {"ok": False, "value": "", "error": "Target is not connected."}
+        if address <= 0 or size <= 0:
+            return {"ok": False, "value": "", "error": "Expression is not addressable."}
+        raw_data = self.backend.read_bytes(address, size)
+        if raw_data is None or len(raw_data) < size:
+            return {"ok": False, "value": "", "error": f"Could not read expression memory at 0x{address:X}."}
+        return self._decode_expression_memory(info, raw_data)
+
+    def _inspect_expression_target(self, sym, evaluator):
+        expr = str(getattr(sym, "expression", "") or getattr(sym, "name", "") or "").strip()
+        key = self._expression_key(sym)
+        if not expr:
+            info = {
+                "ok": False,
+                "expression": expr,
+                "error": "Empty expression.",
+                "checked_at": time.perf_counter(),
+            }
+            self._expression_infos[key] = info
+            return info
+
+        info = {}
+        for attempt in range(3):
+            info = evaluator.inspect_expression(expr)
+            if self._expression_inspect_complete(info):
+                break
+            if attempt < 2:
+                time.sleep(0.10 + attempt * 0.05)
+        info["expression"] = expr
+        info["checked_at"] = time.perf_counter()
+        if info.get("ok"):
+            try:
+                info["size"] = int(info.get("size", 0) or 0)
+            except (TypeError, ValueError):
+                info["size"] = 0
+            info["live_read"] = self._is_live_readable_expression(info)
+        else:
+            info["live_read"] = False
+        self._expression_infos[key] = info
+        return info
+
+    def _expression_inspect_complete(self, info):
+        if not isinstance(info, dict) or not info.get("ok"):
+            return False
+        try:
+            size = int(info.get("size", 0) or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if not str(info.get("type_name", "") or "").strip():
+            return False
+        if size <= 0:
+            return False
+        if info.get("address") is None:
+            return False
+        return True
+
+    def _expression_result_from_cache(self, sym, is_halted):
+        key = self._expression_key(sym)
+        info = self._expression_infos.get(key)
+        if not info:
+            return None
+        if info.get("live_read"):
+            return self._read_expression_memory(info)
+        if info.get("ok"):
+            if is_halted:
+                return None
+            return {
+                "ok": True,
+                "value": str(info.get("value", "") or "-"),
+                "hex": "",
+                "error": "" if is_halted else "Halt target to refresh this expression.",
+                "type_name": str(info.get("type_name", "") or ""),
+                "live": False,
+            }
+        if is_halted and time.perf_counter() - float(info.get("checked_at", 0.0) or 0.0) > 0.5:
+            return None
+        return {
+            "ok": False,
+            "value": "",
+            "hex": "",
+            "error": str(info.get("error", "") or "Invalid expression."),
+        }
+
+    def _evaluate_watch_expressions(self, is_halted):
+        expr_targets = self._watch_expression_targets()
+        if not expr_targets:
+            return {}
+
+        results = {}
+        pending = []
+        for sym in expr_targets:
+            cached = self._expression_result_from_cache(sym, is_halted)
+            if cached is not None:
+                results[self._expression_key(sym)] = cached
+            else:
+                pending.append(sym)
+
+        if not pending:
+            return results
+        if not is_halted:
+            for sym in pending:
+                results[self._expression_key(sym)] = {
+                    "ok": False,
+                    "value": "-",
+                    "hex": "",
+                    "error": "Halt target once to validate this expression.",
+                }
+            return results
+
+        evaluator = self._ensure_gdb_evaluator(force=True)
+        if evaluator is None:
+            error = self._gdb_last_error or "GDB expression evaluator is not available."
+            for sym in pending:
+                results[self._expression_key(sym)] = {"value": "", "error": error}
+            return results
+
+        for sym in pending:
+            key = self._expression_key(sym)
+            info = self._inspect_expression_target(sym, evaluator)
+            if info.get("live_read"):
+                results[key] = self._read_expression_memory(info)
+            elif info.get("ok"):
+                results[key] = {
+                    "ok": True,
+                    "value": str(info.get("value", "") or "-"),
+                    "hex": "",
+                    "error": "",
+                    "type_name": str(info.get("type_name", "") or ""),
+                    "live": False,
+                }
+            else:
+                results[key] = {
+                    "ok": False,
+                    "value": "",
+                    "hex": "",
+                    "error": str(info.get("error", "") or "Invalid expression."),
+                }
+        return results
 
     def _main_loop(self):
         self.backend = create_backend(self.backend_config)
@@ -356,6 +613,7 @@ class MonitorProcess(multiprocessing.Process):
                         except Exception:
                             watch_fatal = True
                             break
+                    results.update(self._evaluate_watch_expressions(is_halted))
                 except Exception:
                     watch_fatal = True
 
@@ -426,6 +684,9 @@ class MonitorProcess(multiprocessing.Process):
         elif cmd == CMD_UPDATE_ELF_PATH:
             self._elf_path = str(payload or "")
             self._load_elf_parser()
+            self._close_gdb_evaluator()
+            self._clear_expression_infos()
+            self._invalidate_watch_blocks()
         elif cmd == CMD_UPDATE_SVD_PLAN:
             self._svd_plan = payload or []
         elif cmd == CMD_WRITE_MEM:
@@ -437,6 +698,7 @@ class MonitorProcess(multiprocessing.Process):
                     self.result_queue.put(('ERROR', f"Write Error: {e}"))
         elif cmd == CMD_UPDATE_TARGETS:
             self._targets = payload or []
+            self._prune_expression_infos()
             self._invalidate_watch_blocks()
         elif cmd == CMD_RESET:
             if self.backend and self.backend.is_connected():
