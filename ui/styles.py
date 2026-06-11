@@ -575,6 +575,21 @@ QMenu::item:selected {
     background-color: #353b45;
     color: #d7dae0;
 }
+QListView#CodeCompletionPopup {
+    background-color: #20252d;
+    color: #d7dae0;
+    border: 1px solid #3b4350;
+    border-radius: 6px;
+    padding: 4px 2px;
+    outline: none;
+}
+QListView#CodeCompletionPopup::item {
+    min-height: 28px;
+    padding: 0;
+}
+QListView#CodeCompletionPopup::item:selected {
+    background-color: transparent;
+}
 
 QStatusBar {
     background-color: #1f2329;
@@ -1557,6 +1572,21 @@ QMenu::item {
 QMenu::item:selected {
     background-color: #d7e7ff;
     color: #383a42;
+}
+QListView#CodeCompletionPopup {
+    background-color: #ffffff;
+    color: #383a42;
+    border: 1px solid #c8ccd6;
+    border-radius: 6px;
+    padding: 4px 2px;
+    outline: none;
+}
+QListView#CodeCompletionPopup::item {
+    min-height: 28px;
+    padding: 0;
+}
+QListView#CodeCompletionPopup::item:selected {
+    background-color: transparent;
 }
 QStatusBar {
     background-color: #f4f4f4;

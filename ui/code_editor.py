@@ -3,11 +3,11 @@ import re
 from PyQt6.QtCore import QPoint, QPointF, QRect, QRegularExpression, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QKeySequence, QPainter, QPolygonF, QSyntaxHighlighter,
-    QTextCharFormat, QTextCursor, QTextFormat, QTextLayout, QTextOption,
+    QStandardItem, QStandardItemModel, QTextCharFormat, QTextCursor, QTextFormat, QTextLayout, QTextOption,
 )
 from PyQt6.QtWidgets import (
-    QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
-    QPlainTextEdit, QTextEdit, QVBoxLayout, QWidget
+    QAbstractItemView, QApplication, QCompleter, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
+    QListView, QPlainTextEdit, QStyle, QStyledItemDelegate, QTextEdit, QVBoxLayout, QWidget
 )
 
 
@@ -657,12 +657,134 @@ class DiagnosticTooltipPopup(QFrame):
         super().leaveEvent(event)
 
 
+class CompletionItemDelegate(QStyledItemDelegate):
+    def __init__(self, owner=None):
+        super().__init__(owner)
+        self.owner = owner
+
+    def _is_dark_mode(self):
+        app = QApplication.instance()
+        if app is None:
+            return True
+        value = app.property("is_dark_mode")
+        return True if value is None else bool(value)
+
+    def _colors(self):
+        if self._is_dark_mode():
+            return {
+                "selected": QColor("#303846"),
+                "hover": QColor("#282f3a"),
+                "text": QColor("#d7dde8"),
+                "muted": QColor("#9099a8"),
+                "border": QColor("#4b5566"),
+            }
+        return {
+            "selected": QColor("#dbeafe"),
+            "hover": QColor("#edf4ff"),
+            "text": QColor("#1f2937"),
+            "muted": QColor("#6b7280"),
+            "border": QColor("#c7d2e5"),
+        }
+
+    def _kind_badge(self, kind_text):
+        kind = str(kind_text or "").lower()
+        if kind in {"function", "method", "ctor", "operator"}:
+            return "f", QColor("#ff6b6b")
+        if kind in {"field", "property"}:
+            return "m", QColor("#ff6b6b")
+        if kind in {"variable", "const", "enum"}:
+            return "v", QColor("#c792ea")
+        if kind in {"class", "struct", "interface", "type"}:
+            return "T", QColor("#c792ea")
+        if kind in {"module", "file"}:
+            return "F", QColor("#56b6c2")
+        if kind == "keyword":
+            return "k", QColor("#d19a66")
+        if kind == "snippet":
+            return "S", QColor("#61afef")
+        return "s", QColor("#61afef")
+
+    def sizeHint(self, option, index):
+        return QSize(max(320, option.rect.width()), 28)
+
+    def paint(self, painter, option, index):
+        painter.save()
+        try:
+            colors = self._colors()
+            rect = option.rect.adjusted(4, 1, -4, -1)
+            selected = bool(option.state & QStyle.StateFlag.State_Selected)
+            hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+            if selected or hovered:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(colors["selected"] if selected else colors["hover"])
+                painter.drawRoundedRect(rect, 4, 4)
+
+            item = index.data(Qt.ItemDataRole.UserRole) or {}
+            label = str(item.get("label", "") or index.data(Qt.ItemDataRole.EditRole) or "")
+            detail = str(item.get("detail", "") or "")
+            kind = str(item.get("kind_text", "") or "")
+            badge_text, badge_color = self._kind_badge(kind)
+
+            row = rect.adjusted(7, 0, -8, 0)
+            badge_size = 15
+            badge_rect = QRect(
+                row.left(),
+                row.top() + max(0, (row.height() - badge_size) // 2),
+                badge_size,
+                badge_size,
+            )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(badge_color)
+            painter.drawRoundedRect(badge_rect, 3, 3)
+            badge_font = QFont(option.font)
+            badge_font.setPointSize(max(7, badge_font.pointSize() - 2))
+            badge_font.setBold(True)
+            painter.setFont(badge_font)
+            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
+
+            text_font = QFont(option.font)
+            text_font.setBold(True)
+            painter.setFont(text_font)
+            metrics = QFontMetrics(text_font)
+            detail_font = QFont(option.font)
+            detail_font.setPointSize(max(8, detail_font.pointSize() - 1))
+            detail_metrics = QFontMetrics(detail_font)
+
+            text_left = badge_rect.right() + 10
+            text_right = row.right()
+            detail_width = 0
+            if detail:
+                detail_width = min(max(110, detail_metrics.horizontalAdvance(detail) + 10), max(120, row.width() // 2))
+                text_right -= detail_width + 8
+
+            label_rect = QRect(text_left, row.top(), max(24, text_right - text_left), row.height())
+            painter.setPen(colors["text"])
+            painter.drawText(
+                label_rect,
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                metrics.elidedText(label, Qt.TextElideMode.ElideRight, label_rect.width()),
+            )
+
+            if detail:
+                detail_rect = QRect(text_right + 8, row.top(), detail_width, row.height())
+                painter.setFont(detail_font)
+                painter.setPen(colors["muted"])
+                painter.drawText(
+                    detail_rect,
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                    detail_metrics.elidedText(detail, Qt.TextElideMode.ElideLeft, detail_rect.width()),
+                )
+        finally:
+            painter.restore()
+
+
 class CodeEditor(QPlainTextEdit):
     sig_breakpoint_toggled = pyqtSignal(object, int)
     sig_jump_requested = pyqtSignal(object, str)
     sig_add_watch_requested = pyqtSignal(object, str)
     sig_navigation_requested = pyqtSignal(str)
     sig_zoom_requested = pyqtSignal(int)
+    sig_completion_requested = pyqtSignal(object, str, bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -689,6 +811,12 @@ class CodeEditor(QPlainTextEdit):
         self._pending_diagnostic_hover = None
         self._last_jump_document_position = None
         self._last_mouse_pos = QPoint()
+        self._completion_completer = None
+        self._completion_model = None
+        self._completion_view = None
+        self._completion_delegate = None
+        self._completion_items = []
+        self._completion_request_position = 0
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.setMouseTracking(True)
         self.line_number_area.setMouseTracking(True)
@@ -968,6 +1096,7 @@ class CodeEditor(QPlainTextEdit):
 
     def mousePressEvent(self, event):
         self.clear_diagnostic_tooltip()
+        self.hide_completion_popup()
         if event.button() == Qt.MouseButton.XButton1:
             self.sig_navigation_requested.emit("back")
             event.accept()
@@ -1008,6 +1137,12 @@ class CodeEditor(QPlainTextEdit):
         super().mouseMoveEvent(event)
 
     def keyPressEvent(self, event):
+        if self._handle_completion_key(event):
+            return
+        if self._is_manual_completion_shortcut(event):
+            self.sig_completion_requested.emit(self, "", True)
+            event.accept()
+            return
         if self._handle_standard_edit_shortcut(event):
             return
         if event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
@@ -1025,6 +1160,10 @@ class CodeEditor(QPlainTextEdit):
                 event.accept()
                 return
         if event.key() == Qt.Key.Key_Escape:
+            if self.completion_popup_visible():
+                self.hide_completion_popup()
+                event.accept()
+                return
             popup = self._diagnostic_tooltip_popup
             if popup is not None and popup.isVisible():
                 self.clear_diagnostic_tooltip()
@@ -1061,6 +1200,7 @@ class CodeEditor(QPlainTextEdit):
         if event.key() in {Qt.Key.Key_Control, Qt.Key.Key_Meta}:
             self.update_jump_hover(self._last_mouse_pos, event.modifiers() | QApplication.keyboardModifiers())
         super().keyPressEvent(event)
+        self._maybe_request_completion_after_key(event)
 
     def _handle_standard_edit_shortcut(self, event):
         if event.matches(QKeySequence.StandardKey.Undo):
@@ -1079,6 +1219,285 @@ class CodeEditor(QPlainTextEdit):
             return False
         event.accept()
         return True
+
+    def _is_manual_completion_shortcut(self, event):
+        modifiers = event.modifiers()
+        return (
+            event.key() == Qt.Key.Key_Space
+            and bool(modifiers & Qt.KeyboardModifier.ControlModifier)
+            and not bool(modifiers & (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier))
+        )
+
+    def _ensure_completion_popup(self):
+        if self._completion_completer is not None:
+            return self._completion_completer
+        self._completion_model = QStandardItemModel(self)
+        self._completion_completer = QCompleter(self._completion_model, self)
+        self._completion_completer.setWidget(self)
+        self._completion_completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self._completion_completer.setCompletionRole(Qt.ItemDataRole.EditRole)
+        self._completion_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._completion_completer.setWrapAround(False)
+        self._completion_completer.setMaxVisibleItems(14)
+        self._completion_view = QListView()
+        self._completion_view.setObjectName("CodeCompletionPopup")
+        self._completion_view.setMouseTracking(True)
+        self._completion_view.setAlternatingRowColors(False)
+        self._completion_view.setUniformItemSizes(False)
+        self._completion_view.setSpacing(0)
+        self._completion_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._completion_view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self._completion_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._completion_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        popup_font = create_code_font(max(9, int(self.font().pointSize() or 10)))
+        self._completion_view.setFont(popup_font)
+        self._completion_view.clicked.connect(self._insert_completion_from_index)
+        self._completion_view.activated.connect(self._insert_completion_from_index)
+        self._completion_completer.setPopup(self._completion_view)
+        self._completion_delegate = CompletionItemDelegate(self._completion_view)
+        self._completion_view.setItemDelegate(self._completion_delegate)
+        return self._completion_completer
+
+    def completion_popup_visible(self):
+        return bool(
+            self._completion_completer is not None
+            and self._completion_completer.popup() is not None
+            and self._completion_completer.popup().isVisible()
+        )
+
+    def hide_completion_popup(self):
+        if self._completion_completer is not None:
+            self._completion_completer.popup().hide()
+
+    def completion_prefix(self):
+        cursor = self.textCursor()
+        block = cursor.block()
+        if not block.isValid():
+            return ""
+        offset = max(0, cursor.position() - block.position())
+        prefix_text = block.text()[:offset]
+        match = re.search(r"[A-Za-z_][A-Za-z0-9_]*$", prefix_text)
+        return match.group(0) if match else ""
+
+    def _completion_display_text(self, item):
+        label = str(item.get("label", "") or "")
+        kind = str(item.get("kind_text", "") or "")
+        detail = str(item.get("detail", "") or "")
+        return "  ".join(part for part in (label, kind, detail) if part)
+
+    def show_completion_items(self, items, request_position=None, manual=False):
+        completer = self._ensure_completion_popup()
+        self._completion_items = list(items or [])[:300]
+        self._completion_request_position = int(request_position or self.textCursor().position())
+        self._completion_model.clear()
+        if not self._completion_items:
+            self.hide_completion_popup()
+            return False
+
+        for item in self._completion_items:
+            label = str(item.get("label", "") or "")
+            if not label:
+                continue
+            model_item = QStandardItem(self._completion_display_text(item))
+            model_item.setEditable(False)
+            model_item.setData(label, Qt.ItemDataRole.EditRole)
+            model_item.setData(item, Qt.ItemDataRole.UserRole)
+            tooltip = "\n".join(
+                part for part in (
+                    str(item.get("detail", "") or ""),
+                    str(item.get("documentation", "") or ""),
+                )
+                if part
+            )
+            if tooltip:
+                model_item.setToolTip(tooltip[:1200])
+            self._completion_model.appendRow(model_item)
+
+        if self._completion_model.rowCount() <= 0:
+            self.hide_completion_popup()
+            return False
+
+        prefix = self.completion_prefix()
+        completer.setCompletionPrefix(prefix)
+        popup_model = completer.completionModel()
+        if popup_model.rowCount() <= 0:
+            completer.setCompletionPrefix("")
+            popup_model = completer.completionModel()
+        first = popup_model.index(0, 0)
+        if first.isValid():
+            completer.popup().setCurrentIndex(first)
+
+        rect = self.cursorRect()
+        metrics = self.fontMetrics()
+        max_label = max((metrics.horizontalAdvance(str(item.get("label", "") or "")) for item in self._completion_items[:80]), default=180)
+        max_detail = max(
+            (metrics.horizontalAdvance(str(item.get("detail", "") or "")) for item in self._completion_items[:80]),
+            default=0,
+        )
+        rect.setWidth(max(420, min(760, max_label + min(280, max_detail) + 92)))
+        completer.complete(rect)
+        return True
+
+    def _handle_completion_key(self, event):
+        if not self.completion_popup_visible():
+            return False
+        key = event.key()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
+            self._accept_current_completion()
+            event.accept()
+            return True
+        if key == Qt.Key.Key_Escape:
+            self.hide_completion_popup()
+            event.accept()
+            return True
+        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+            step = 1
+            if key in (Qt.Key.Key_Up, Qt.Key.Key_PageUp):
+                step = -1
+            if key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+                step *= 6
+            self._move_completion_selection(step)
+            event.accept()
+            return True
+        return False
+
+    def _move_completion_selection(self, step):
+        completer = self._completion_completer
+        if completer is None:
+            return
+        model = completer.completionModel()
+        count = model.rowCount()
+        if count <= 0:
+            return
+        current = completer.popup().currentIndex()
+        row = current.row() if current.isValid() else 0
+        row = max(0, min(count - 1, row + int(step or 0)))
+        index = model.index(row, 0)
+        completer.popup().setCurrentIndex(index)
+        completer.popup().scrollTo(index)
+
+    def _accept_current_completion(self):
+        completer = self._completion_completer
+        if completer is None:
+            return False
+        index = completer.popup().currentIndex()
+        if not index.isValid():
+            index = completer.completionModel().index(0, 0)
+        return self._insert_completion_from_index(index)
+
+    def _insert_completion_from_index(self, index):
+        item = index.data(Qt.ItemDataRole.UserRole) if index is not None and index.isValid() else None
+        if not isinstance(item, dict):
+            return False
+        self.apply_completion_item(item)
+        self.hide_completion_popup()
+        return True
+
+    def _plain_completion_text(self, text):
+        value = str(text or "")
+        previous = None
+        while previous != value:
+            previous = value
+            value = re.sub(r"\$\{\d+:([^{}]*)\}", r"\1", value)
+        value = re.sub(r"\$\{\d+\}", "", value)
+        value = re.sub(r"\$\d+", "", value)
+        value = value.replace("\\$", "$")
+        return value
+
+    def _completion_default_range(self):
+        cursor = self.textCursor()
+        end = cursor.position()
+        prefix = self.completion_prefix()
+        return max(0, end - len(prefix)), end
+
+    def _completion_edit_from_item(self, item):
+        text = self._plain_completion_text(item.get("new_text") or item.get("insert_text") or item.get("label", ""))
+        start = item.get("replace_start")
+        end = item.get("replace_end")
+        if start is None or end is None:
+            start, end = self._completion_default_range()
+        return {
+            "start": max(0, int(start)),
+            "end": max(0, int(end)),
+            "text": text,
+            "main": True,
+        }
+
+    def apply_completion_item(self, item):
+        document_limit = max(0, self.document().characterCount() - 1)
+        main_edit = self._completion_edit_from_item(item)
+        edits = []
+        for edit in item.get("additional_text_edits", []) or []:
+            try:
+                start = max(0, min(int(edit.get("start", 0)), document_limit))
+                end = max(start, min(int(edit.get("end", start)), document_limit))
+            except (TypeError, ValueError):
+                continue
+            edits.append({
+                "start": start,
+                "end": end,
+                "text": self._plain_completion_text(edit.get("text", "")),
+                "main": False,
+            })
+        main_edit["start"] = max(0, min(main_edit["start"], document_limit))
+        main_edit["end"] = max(main_edit["start"], min(main_edit["end"], document_limit))
+        edits.append(main_edit)
+
+        cursor = self.textCursor()
+        cursor.beginEditBlock()
+        try:
+            for edit in sorted(edits, key=lambda entry: (entry["start"], entry["end"]), reverse=True):
+                cursor.setPosition(edit["start"])
+                cursor.setPosition(edit["end"], QTextCursor.MoveMode.KeepAnchor)
+                cursor.insertText(edit["text"])
+        finally:
+            cursor.endEditBlock()
+        cursor.setPosition(main_edit["start"] + len(main_edit["text"]))
+        self.setTextCursor(cursor)
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        return True
+
+    def _maybe_request_completion_after_key(self, event):
+        modifiers = event.modifiers()
+        if modifiers & (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        ):
+            return
+        key = event.key()
+        text = event.text() or ""
+        if key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
+            if len(self.completion_prefix()) >= 1:
+                self.sig_completion_requested.emit(self, "", False)
+            else:
+                self.hide_completion_popup()
+            return
+        if not text:
+            return
+        if text[-1].isalnum() or text[-1] == "_":
+            if len(self.completion_prefix()) >= 2:
+                self.sig_completion_requested.emit(self, "", False)
+            return
+        if text[-1] == ".":
+            self.sig_completion_requested.emit(self, ".", False)
+            return
+        if text[-1] == ">":
+            cursor = self.textCursor()
+            block = cursor.block()
+            offset = cursor.position() - block.position()
+            if block.text()[:offset].endswith("->"):
+                self.sig_completion_requested.emit(self, ">", False)
+            return
+        if text[-1] == ":":
+            cursor = self.textCursor()
+            block = cursor.block()
+            offset = cursor.position() - block.position()
+            if block.text()[:offset].endswith("::"):
+                self.sig_completion_requested.emit(self, ":", False)
+            return
+        if text[-1] not in {"'", '"'}:
+            self.hide_completion_popup()
 
     def keyReleaseEvent(self, event):
         super().keyReleaseEvent(event)

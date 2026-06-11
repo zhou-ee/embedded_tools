@@ -23,6 +23,7 @@ def main():
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication
     import ui.editor_management_mixins as editor_management_mixins
+    from ui.code_editor import CompletionItemDelegate
     from ui.project_tree import ProjectFileIconProvider
     from ui.scope_window import ScopeWindow
     from ui.terminal_panel import TerminalPanel
@@ -341,6 +342,35 @@ def main():
         send_key(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
         assert editor.textCursor().hasSelection()
         assert len(editor.textCursor().selectedText()) >= len(shortcut_after)
+        completion_requests = []
+        editor.sig_completion_requested.connect(
+            lambda _editor, trigger, manual: completion_requests.append((trigger, manual))
+        )
+        send_key(editor, Qt.Key.Key_Space, Qt.KeyboardModifier.ControlModifier)
+        assert completion_requests and completion_requests[-1] == ("", True)
+        cursor = editor.textCursor()
+        cursor.clearSelection()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        editor.setTextCursor(cursor)
+        cursor.insertText("\nsho")
+        editor.setTextCursor(cursor)
+        completion_end = editor.textCursor().position()
+        assert editor.show_completion_items([
+            {
+                "label": "shortcut_value",
+                "kind_text": "variable",
+                "detail": "int",
+                "insert_text": "shortcut_value",
+                "replace_start": completion_end - 3,
+                "replace_end": completion_end,
+            }
+        ], manual=True)
+        assert editor.completion_popup_visible()
+        assert isinstance(editor._completion_view.itemDelegate(), CompletionItemDelegate)
+        assert editor._completion_model.item(0).data(Qt.ItemDataRole.EditRole) == "shortcut_value"
+        assert editor._completion_model.item(0).data(Qt.ItemDataRole.UserRole)["detail"] == "int"
+        send_key(editor, Qt.Key.Key_Return)
+        assert "shortcut_value" in editor.toPlainText()
 
         window.move_editor_tab_to_zone(source_pane, editor, "floating")
         app.processEvents()

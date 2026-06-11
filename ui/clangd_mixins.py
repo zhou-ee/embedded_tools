@@ -13,9 +13,14 @@ class ClangdIntegrationMixin:
         self.clangd_client.definition_result.connect(self.on_clangd_definition_result)
         self.clangd_client.semantic_tokens_result.connect(self.on_clangd_semantic_tokens_result)
         self.clangd_client.diagnostics_result.connect(self.on_clangd_diagnostics_result)
+        self.clangd_client.completion_result.connect(self.on_clangd_completion_result)
         self.clangd_client.status_message.connect(self.on_clangd_status_message)
         self._clangd_change_timers = {}
         self._clangd_semantic_timers = {}
+        self._clangd_completion_timers = {}
+        self._clangd_completion_contexts = {}
+        self._clangd_pending_completions = {}
+        self._clangd_completion_timeout_timers = {}
         self._clangd_pending_definitions = {}
         self._clangd_definition_timers = {}
         self._clangd_compile_files = set()
@@ -37,6 +42,10 @@ class ClangdIntegrationMixin:
             timer.stop()
         for timer in list(getattr(self, "_clangd_semantic_timers", {}).values()):
             timer.stop()
+        for timer in list(getattr(self, "_clangd_completion_timers", {}).values()):
+            timer.stop()
+        for timer in list(getattr(self, "_clangd_completion_timeout_timers", {}).values()):
+            timer.stop()
         for timer in list(getattr(self, "_clangd_definition_timers", {}).values()):
             timer.stop()
         if hasattr(self, "clangd_client"):
@@ -48,6 +57,9 @@ class ClangdIntegrationMixin:
         if not getattr(editor, "_clangd_text_connected", False):
             editor.textChanged.connect(lambda e=editor: self.on_clangd_editor_text_changed(e))
             editor._clangd_text_connected = True
+        if hasattr(editor, "sig_completion_requested") and not getattr(editor, "_clangd_completion_connected", False):
+            editor.sig_completion_requested.connect(self.on_editor_completion_requested)
+            editor._clangd_completion_connected = True
         version = self.clangd_client.did_open(path, editor.toPlainText())
         if version:
             editor._clangd_version = version
@@ -55,10 +67,17 @@ class ClangdIntegrationMixin:
 
     def unregister_clangd_editor(self, editor):
         path = getattr(self, "tab_files", {}).get(editor, "")
-        for timers in (getattr(self, "_clangd_change_timers", {}), getattr(self, "_clangd_semantic_timers", {})):
+        for timers in (
+            getattr(self, "_clangd_change_timers", {}),
+            getattr(self, "_clangd_semantic_timers", {}),
+            getattr(self, "_clangd_completion_timers", {}),
+        ):
             timer = timers.pop(editor, None)
             if timer:
                 timer.stop()
+        self._clangd_completion_contexts.pop(editor, None)
+        if hasattr(editor, "hide_completion_popup"):
+            editor.hide_completion_popup()
         if path and hasattr(self, "clangd_client"):
             self.clangd_client.did_close(path)
 
@@ -105,6 +124,226 @@ class ClangdIntegrationMixin:
         if not path or not hasattr(self, "clangd_client") or not is_cpp_source(path):
             return
         self.clangd_client.request_semantic_tokens(path)
+
+    def on_editor_completion_requested(self, editor, trigger_character="", manual=False):
+        path = getattr(self, "tab_files", {}).get(editor, "")
+        if not path or not hasattr(self, "clangd_client") or not is_cpp_source(path):
+            if manual and hasattr(editor, "hide_completion_popup"):
+                editor.hide_completion_popup()
+            return
+        if not self.clangd_client.is_running():
+            if manual:
+                self.statusBar().showMessage("clangd is not ready for completion.", 2000)
+            return
+        self._clangd_completion_contexts[editor] = {
+            "trigger_character": str(trigger_character or ""),
+            "manual": bool(manual),
+        }
+        if manual:
+            self.request_clangd_completion(editor)
+            return
+        timer = self._clangd_completion_timers.get(editor)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda e=editor: self.request_clangd_completion(e))
+            self._clangd_completion_timers[editor] = timer
+        trigger_delay = 30 if trigger_character else 140
+        timer.start(trigger_delay)
+
+    def request_clangd_completion(self, editor):
+        path = getattr(self, "tab_files", {}).get(editor, "")
+        if not path or not hasattr(self, "clangd_client") or not is_cpp_source(path):
+            return False
+        if not self.clangd_client.is_running():
+            return False
+        if not getattr(editor, "_clangd_text_connected", False):
+            self.register_clangd_editor(editor, path)
+
+        self.flush_clangd_editor_change(editor)
+        context = self._clangd_completion_contexts.pop(editor, {})
+        trigger_character = str(context.get("trigger_character", "") or "")
+        manual = bool(context.get("manual", False))
+        line, character = self._document_position_to_lsp(editor, editor.textCursor().position())
+        trigger_kind = 2 if trigger_character else 1
+        request_id = self.clangd_client.request_completion(
+            path,
+            line,
+            character,
+            trigger_kind=trigger_kind,
+            trigger_character=trigger_character,
+        )
+        if not request_id:
+            if manual:
+                self.statusBar().showMessage("Completion is not available yet.", 1600)
+            return False
+        self._clangd_pending_completions[request_id] = {
+            "editor": editor,
+            "path": path,
+            "version": int(getattr(editor, "_clangd_version", 0) or 0),
+            "position": editor.textCursor().position(),
+            "manual": manual,
+        }
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(lambda request_id=request_id: self.on_clangd_completion_timeout(request_id))
+        self._clangd_completion_timeout_timers[request_id] = timer
+        timer.start(2000)
+        return True
+
+    def on_clangd_completion_timeout(self, request_id):
+        timer = self._clangd_completion_timeout_timers.pop(request_id, None)
+        if timer:
+            timer.deleteLater()
+        meta = self._clangd_pending_completions.pop(request_id, {})
+        editor = meta.get("editor")
+        if editor is not None and hasattr(editor, "hide_completion_popup"):
+            editor.hide_completion_popup()
+        if meta.get("manual"):
+            self.statusBar().showMessage("Completion timed out.", 1800)
+
+    def on_clangd_completion_result(self, payload):
+        request_id = payload.get("request_id")
+        timer = self._clangd_completion_timeout_timers.pop(request_id, None)
+        if timer:
+            timer.stop()
+            timer.deleteLater()
+        meta = self._clangd_pending_completions.pop(request_id, {})
+        editor = meta.get("editor")
+        path = meta.get("path", "")
+        if editor not in getattr(self, "tab_files", {}) or self._norm_path_exact(self.tab_files.get(editor, "")) != self._norm_path_exact(path):
+            return
+        if abs(editor.textCursor().position() - int(meta.get("position", 0) or 0)) > 80:
+            if hasattr(editor, "hide_completion_popup"):
+                editor.hide_completion_popup()
+            return
+        result = payload.get("result")
+        if isinstance(result, dict):
+            raw_items = result.get("items") or []
+        elif isinstance(result, list):
+            raw_items = result
+        else:
+            raw_items = []
+        items = self._decode_completion_items(editor, raw_items)
+        if not items:
+            if hasattr(editor, "hide_completion_popup"):
+                editor.hide_completion_popup()
+            if meta.get("manual"):
+                self.statusBar().showMessage("No completion suggestions.", 1400)
+            return
+        if hasattr(editor, "show_completion_items"):
+            editor.show_completion_items(
+                items,
+                request_position=int(meta.get("position", editor.textCursor().position()) or 0),
+                manual=bool(meta.get("manual", False)),
+            )
+
+    def _completion_kind_text(self, kind):
+        names = {
+            2: "method",
+            3: "function",
+            4: "ctor",
+            5: "field",
+            6: "variable",
+            7: "class",
+            8: "interface",
+            9: "module",
+            10: "property",
+            13: "enum",
+            14: "keyword",
+            15: "snippet",
+            17: "file",
+            20: "enum",
+            21: "const",
+            22: "struct",
+            24: "operator",
+            25: "type",
+        }
+        try:
+            return names.get(int(kind), "")
+        except (TypeError, ValueError):
+            return ""
+
+    def _completion_documentation_text(self, documentation):
+        if isinstance(documentation, str):
+            return documentation.strip()
+        if isinstance(documentation, dict):
+            return str(documentation.get("value", "") or "").strip()
+        return ""
+
+    def _completion_text_from_item(self, item):
+        text_edit = item.get("textEdit") if isinstance(item, dict) else None
+        if isinstance(text_edit, dict) and "newText" in text_edit:
+            return str(text_edit.get("newText") or "").strip()
+        return str(item.get("insertText") or item.get("label") or "").strip()
+
+    def _decode_completion_range(self, editor, range_obj):
+        if not isinstance(range_obj, dict):
+            return None
+        start = range_obj.get("start") or {}
+        end = range_obj.get("end") or {}
+        return (
+            self._lsp_line_char_to_offset(editor, start.get("line", 0), start.get("character", 0)),
+            self._lsp_line_char_to_offset(editor, end.get("line", 0), end.get("character", 0)),
+        )
+
+    def _decode_completion_text_edit(self, editor, text_edit):
+        if not isinstance(text_edit, dict):
+            return None
+        range_obj = text_edit.get("range")
+        if not isinstance(range_obj, dict):
+            range_obj = text_edit.get("insert") if isinstance(text_edit.get("insert"), dict) else text_edit.get("replace")
+        decoded_range = self._decode_completion_range(editor, range_obj)
+        if decoded_range is None:
+            return None
+        start, end = decoded_range
+        return {
+            "start": start,
+            "end": end,
+            "text": str(text_edit.get("newText") or "").strip(),
+        }
+
+    def _decode_completion_items(self, editor, raw_items):
+        decoded = []
+        seen = set()
+        iterable = raw_items[:300] if isinstance(raw_items, list) else []
+        for item in iterable:
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or "").strip()
+            if not label:
+                continue
+            label_details = item.get("labelDetails") or {}
+            detail = str(item.get("detail") or "")
+            if isinstance(label_details, dict):
+                detail = (detail or str(label_details.get("detail") or "")).strip()
+            insert_text = self._completion_text_from_item(item)
+            text_edit = self._decode_completion_text_edit(editor, item.get("textEdit"))
+            additional_text_edits = []
+            for edit in item.get("additionalTextEdits") or []:
+                decoded_edit = self._decode_completion_text_edit(editor, edit)
+                if decoded_edit is not None:
+                    additional_text_edits.append(decoded_edit)
+            key = (label, insert_text, text_edit["start"] if text_edit else None, text_edit["end"] if text_edit else None)
+            if key in seen:
+                continue
+            seen.add(key)
+            decoded.append({
+                "label": label,
+                "kind": item.get("kind"),
+                "kind_text": self._completion_kind_text(item.get("kind")),
+                "detail": detail,
+                "documentation": self._completion_documentation_text(item.get("documentation")),
+                "insert_text": insert_text,
+                "new_text": text_edit["text"] if text_edit else insert_text,
+                "replace_start": text_edit["start"] if text_edit else None,
+                "replace_end": text_edit["end"] if text_edit else None,
+                "additional_text_edits": additional_text_edits,
+                "sort_text": str(item.get("sortText") or label),
+                "filter_text": str(item.get("filterText") or label),
+            })
+        decoded.sort(key=lambda entry: (entry.get("sort_text", ""), entry.get("label", "")))
+        return decoded
 
     def request_clangd_definition(self, editor, word, origin=None):
         path = getattr(self, "tab_files", {}).get(editor, "")

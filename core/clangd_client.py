@@ -188,6 +188,7 @@ class ClangdClient(QObject):
     definition_result = pyqtSignal(dict)
     semantic_tokens_result = pyqtSignal(dict)
     diagnostics_result = pyqtSignal(dict)
+    completion_result = pyqtSignal(dict)
     status_message = pyqtSignal(str)
 
     def __init__(self, parent=None):
@@ -308,6 +309,19 @@ class ClangdClient(QObject):
             "rootUri": path_to_uri(self.project_dir),
             "capabilities": {
                 "textDocument": {
+                    "completion": {
+                        "dynamicRegistration": False,
+                        "completionItem": {
+                            "snippetSupport": False,
+                            "commitCharactersSupport": True,
+                            "documentationFormat": ["markdown", "plaintext"],
+                            "deprecatedSupport": True,
+                            "preselectSupport": True,
+                            "insertReplaceSupport": True,
+                            "labelDetailsSupport": True,
+                        },
+                        "contextSupport": True,
+                    },
                     "definition": {"dynamicRegistration": False},
                     "semanticTokens": {
                         "dynamicRegistration": False,
@@ -392,6 +406,30 @@ class ClangdClient(QObject):
                 "position": {"line": int(line), "character": int(character)},
             },
             {"kind": "definition", "path": path},
+        )
+
+    def request_completion(self, path, line, character, trigger_kind=1, trigger_character=""):
+        path = os.path.normpath(path)
+        if not self._initialized or path not in self._open_docs:
+            return None
+        doc = self._open_docs[path]
+        context = {"triggerKind": int(trigger_kind or 1)}
+        if trigger_character:
+            context["triggerCharacter"] = str(trigger_character)
+        return self._send_request(
+            "textDocument/completion",
+            {
+                "textDocument": {"uri": doc["uri"]},
+                "position": {"line": int(line), "character": int(character)},
+                "context": context,
+            },
+            {
+                "kind": "completion",
+                "path": path,
+                "version": doc.get("version", 0),
+                "line": int(line),
+                "character": int(character),
+            },
         )
 
     def request_semantic_tokens(self, path):
@@ -525,6 +563,16 @@ class ClangdClient(QObject):
                 "version": meta.get("version", 0),
                 "result": message.get("result"),
                 "legend": self._semantic_legend,
+                "error": message.get("error"),
+            })
+        elif kind == "completion":
+            self.completion_result.emit({
+                "request_id": request_id,
+                "path": meta.get("path", ""),
+                "version": meta.get("version", 0),
+                "line": meta.get("line", 0),
+                "character": meta.get("character", 0),
+                "result": message.get("result"),
                 "error": message.get("error"),
             })
 
