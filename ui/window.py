@@ -189,6 +189,10 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
         if self._handle_debug_tab_drag_event(obj, event):
             return True
 
+        if event.type() == QEvent.Type.MouseButtonPress:
+            if hasattr(self, "handle_project_tree_mouse_press") and self.handle_project_tree_mouse_press(obj, event):
+                return True
+
         if event.type() == QEvent.Type.FocusIn:
             self._remember_active_editor(self._editor_from_event_object(obj))
 

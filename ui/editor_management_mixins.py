@@ -1,10 +1,13 @@
 import os
 import re
+import json
+import shutil
 from bisect import bisect_right
 from PyQt6.QtWidgets import (
-    QFileDialog, QMessageBox, QApplication, QPlainTextEdit
+    QFileDialog, QMessageBox, QApplication, QPlainTextEdit, QMenu, QInputDialog
 )
 from PyQt6.QtGui import QTextCursor
+from PyQt6.QtCore import QItemSelectionModel, QMimeData, QModelIndex, Qt, QUrl, QTimer
 
 from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor
 
@@ -15,6 +18,7 @@ SEARCH_BINARY_EXTENSIONS = {
     ".exe", ".pyc", ".pyd", ".png", ".jpg", ".jpeg", ".gif",
     ".bmp", ".ico", ".zip", ".7z", ".rar", ".pdf",
 }
+PROJECT_CLIPBOARD_MIME = "application/x-embedded-tool-project-files"
 
 
 def _literal_matches_in_text(text, query, case_sensitive=False, limit=None):
@@ -195,6 +199,566 @@ class EditorManagementMixin:
         path = self.file_model.filePath(index)
         if os.path.isfile(path):
             self.open_file_in_tab(path)
+
+    def _norm_project_path(self, path):
+        return os.path.normpath(os.path.abspath(str(path or "")))
+
+    def _path_is_inside(self, parent, child):
+        try:
+            parent = self._norm_project_path(parent)
+            child = self._norm_project_path(child)
+            return os.path.commonpath([parent, child]) == parent
+        except Exception:
+            return False
+
+    def _path_is_project_child(self, path):
+        return bool(getattr(self, "project_dir", "")) and self._path_is_inside(self.project_dir, path)
+
+    def _project_path_from_index(self, index):
+        if index is None or not index.isValid():
+            return ""
+        if index.column() != 0:
+            index = index.siblingAtColumn(0)
+        path = self.file_model.filePath(index)
+        return self._norm_project_path(path) if path else ""
+
+    def _project_selected_paths(self):
+        if not hasattr(self, "tree_files") or not getattr(self, "project_dir", ""):
+            return []
+        selection = self.tree_files.selectionModel()
+        indexes = selection.selectedRows(0) if selection is not None else []
+        paths = []
+        seen = set()
+        for index in indexes:
+            if not self._project_index_is_visible(index):
+                continue
+            path = self._project_path_from_index(index)
+            key = os.path.normcase(path)
+            if path and self._path_is_project_child(path) and key not in seen:
+                paths.append(path)
+                seen.add(key)
+        return paths
+
+    def _project_index_is_visible(self, index):
+        if not hasattr(self, "tree_files") or index is None or not index.isValid():
+            return False
+        root_index = self.tree_files.rootIndex()
+        parent = index.parent()
+        while parent.isValid() and parent != root_index:
+            if not self.tree_files.isExpanded(parent):
+                return False
+            parent = parent.parent()
+        return True
+
+    def _project_target_dir(self, index=None, use_current=True):
+        path = self._project_path_from_index(index) if index is not None else ""
+        if not path:
+            selected = self._project_selected_paths()
+            if selected:
+                path = selected[-1]
+        if not path:
+            current = getattr(self, "tree_files", None).currentIndex() if use_current and hasattr(self, "tree_files") else QModelIndex()
+            if self._project_index_is_visible(current):
+                path = self._project_path_from_index(current)
+        if not path:
+            path = getattr(self, "project_dir", "")
+        if os.path.isfile(path):
+            path = os.path.dirname(path)
+        path = self._norm_project_path(path)
+        if not path or not os.path.isdir(path) or not self._path_is_project_child(path):
+            return self._norm_project_path(getattr(self, "project_dir", ""))
+        return path
+
+    def _validate_project_entry_path(self, text, allow_nested=True):
+        value = str(text or "").strip().replace("\\", "/")
+        if not value:
+            return "", "Name is empty."
+        if os.path.isabs(value) or os.path.splitdrive(value)[0]:
+            return "", "Use a relative name inside the project."
+        invalid_chars = set('<>:"|?*')
+        parts = [part.strip() for part in value.split("/")]
+        if any(part in ("", ".", "..") for part in parts):
+            return "", "Name contains an invalid path segment."
+        if not allow_nested and len(parts) != 1:
+            return "", "Rename accepts a single file or folder name."
+        for part in parts:
+            if any(ch in invalid_chars or ord(ch) < 32 for ch in part):
+                return "", f"Name contains an invalid character: {part}"
+            if part.endswith(".") or part.endswith(" "):
+                return "", "Names cannot end with a dot or space."
+        return os.path.join(*parts), ""
+
+    def _unique_project_destination(self, target_dir, name):
+        base_name = os.path.basename(name.rstrip(os.sep))
+        stem, ext = os.path.splitext(base_name)
+        candidate = os.path.join(target_dir, base_name)
+        if not os.path.exists(candidate):
+            return candidate
+        candidate = os.path.join(target_dir, f"{stem} copy{ext}")
+        if not os.path.exists(candidate):
+            return candidate
+        index = 2
+        while True:
+            candidate = os.path.join(target_dir, f"{stem} copy {index}{ext}")
+            if not os.path.exists(candidate):
+                return candidate
+            index += 1
+
+    def _select_project_path_later(self, path):
+        if not path or not hasattr(self, "tree_files"):
+            return
+        def select():
+            index = self.file_model.index(path)
+            if index.isValid():
+                self.tree_files.setCurrentIndex(index)
+                self.tree_files.scrollTo(index)
+        QTimer.singleShot(120, select)
+
+    def _project_clipboard_payload(self):
+        clipboard = QApplication.clipboard()
+        mime = clipboard.mimeData() if clipboard is not None else None
+        if mime is not None:
+            internal_paths, internal_cut = self._project_paths_from_internal_mime(mime)
+            if internal_paths:
+                return internal_paths, internal_cut
+
+            external_paths = self._project_paths_from_mime(mime)
+            if external_paths:
+                return external_paths, self._project_cut_from_mime(mime)
+
+        payload = getattr(self, "_project_file_clipboard", None)
+        if payload:
+            paths = [p for p in payload.get("paths", []) if os.path.exists(p)]
+            if paths:
+                return paths, bool(payload.get("cut", False))
+        return [], False
+
+    def _clean_clipboard_path(self, text):
+        value = str(text or "").strip().strip('"')
+        if not value:
+            return ""
+        if value.lower().startswith("file:"):
+            url = QUrl(value)
+            if url.isLocalFile():
+                value = url.toLocalFile()
+        return self._norm_project_path(value) if os.path.exists(value) else ""
+
+    def _project_paths_from_text(self, text):
+        paths = []
+        seen = set()
+        for raw in re.split(r"[\r\n]+", str(text or "")):
+            path = self._clean_clipboard_path(raw)
+            key = os.path.normcase(path)
+            if path and key not in seen:
+                paths.append(path)
+                seen.add(key)
+        return paths
+
+    def _project_paths_from_windows_mime(self, mime):
+        paths = []
+        seen = set()
+        for fmt in mime.formats():
+            if "FileNameW" in fmt:
+                try:
+                    text = bytes(mime.data(fmt)).decode("utf-16le", errors="ignore")
+                except Exception:
+                    text = ""
+                chunks = text.split("\x00")
+            elif 'value="FileName"' in fmt or "value=FileName" in fmt:
+                raw = bytes(mime.data(fmt))
+                try:
+                    text = raw.decode("mbcs", errors="ignore")
+                except Exception:
+                    text = raw.decode(errors="ignore")
+                chunks = text.split("\x00")
+            else:
+                continue
+            for chunk in chunks:
+                path = self._clean_clipboard_path(chunk)
+                key = os.path.normcase(path)
+                if path and key not in seen:
+                    paths.append(path)
+                    seen.add(key)
+        return paths
+
+    def _project_paths_from_internal_mime(self, mime):
+        if not mime.hasFormat(PROJECT_CLIPBOARD_MIME):
+            return [], False
+        try:
+            payload = json.loads(bytes(mime.data(PROJECT_CLIPBOARD_MIME)).decode("utf-8"))
+        except Exception:
+            return [], False
+        paths = [
+            self._norm_project_path(path)
+            for path in payload.get("paths", [])
+            if path and os.path.exists(path)
+        ]
+        return paths, bool(payload.get("cut", False))
+
+    def _project_paths_from_mime(self, mime):
+        paths = []
+        seen = set()
+
+        if mime.hasUrls():
+            for url in mime.urls():
+                if not url.isLocalFile() or not url.toLocalFile():
+                    continue
+                path = self._clean_clipboard_path(url.toLocalFile())
+                key = os.path.normcase(path)
+                if path and key not in seen:
+                    paths.append(path)
+                    seen.add(key)
+
+        for path in self._project_paths_from_windows_mime(mime):
+            key = os.path.normcase(path)
+            if key not in seen:
+                paths.append(path)
+                seen.add(key)
+
+        if not paths and mime.hasText():
+            for path in self._project_paths_from_text(mime.text()):
+                key = os.path.normcase(path)
+                if key not in seen:
+                    paths.append(path)
+                    seen.add(key)
+        return paths
+
+    def _project_cut_from_mime(self, mime):
+        for fmt in mime.formats():
+            if "Preferred DropEffect" not in fmt:
+                continue
+            raw = bytes(mime.data(fmt))
+            if len(raw) >= 4:
+                return int.from_bytes(raw[:4], "little") == 2
+        return False
+
+    def _set_project_clipboard(self, paths, cut=False):
+        paths = [self._norm_project_path(path) for path in paths if path and os.path.exists(path)]
+        if not paths:
+            return False
+        self._project_file_clipboard = {"paths": paths, "cut": bool(cut)}
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(path) for path in paths])
+        mime.setText("\n".join(paths))
+        mime.setData(
+            PROJECT_CLIPBOARD_MIME,
+            json.dumps({"paths": paths, "cut": bool(cut)}).encode("utf-8"),
+        )
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setMimeData(mime)
+        action = "Cut" if cut else "Copied"
+        self.statusBar().showMessage(f"{action} {len(paths)} item(s).", 1800)
+        return True
+
+    def _clear_project_tree_selection(self):
+        if not hasattr(self, "tree_files"):
+            return
+        selection = self.tree_files.selectionModel()
+        if selection is not None:
+            selection.clearSelection()
+            selection.clearCurrentIndex()
+        self.tree_files.setCurrentIndex(QModelIndex())
+
+    def handle_project_tree_mouse_press(self, obj, event):
+        if not hasattr(self, "tree_files") or obj is not self.tree_files.viewport():
+            return False
+        if event.button() not in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            return False
+        if self.tree_files.indexAt(event.pos()).isValid():
+            return False
+        self._clear_project_tree_selection()
+        return False
+
+    def handle_project_tree_collapsed(self, index):
+        if not hasattr(self, "tree_files") or index is None or not index.isValid():
+            return
+        collapsed_path = self._project_path_from_index(index)
+        if not collapsed_path:
+            return
+
+        selection = self.tree_files.selectionModel()
+        selected_indexes = selection.selectedRows(0) if selection is not None else []
+        current_index = self.tree_files.currentIndex()
+        stale_indexes = [
+            selected_index
+            for selected_index in list(selected_indexes) + [current_index]
+            if selected_index.isValid()
+            and selected_index != index
+            and self._path_is_inside(collapsed_path, self._project_path_from_index(selected_index))
+        ]
+        if not stale_indexes:
+            return
+
+        if selection is not None:
+            selection.select(
+                index,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+            selection.setCurrentIndex(
+                index,
+                QItemSelectionModel.SelectionFlag.Current
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        self.tree_files.setCurrentIndex(index)
+
+    def show_project_tree_menu(self, pos):
+        index = self.tree_files.indexAt(pos)
+        if index.isValid() and index.column() != 0:
+            index = index.siblingAtColumn(0)
+        selection = self.tree_files.selectionModel()
+        if index.isValid():
+            if selection is not None and not selection.isSelected(index):
+                selection.select(
+                    index,
+                    QItemSelectionModel.SelectionFlag.ClearAndSelect
+                    | QItemSelectionModel.SelectionFlag.Rows,
+                )
+                self.tree_files.setCurrentIndex(index)
+            target_dir = self._project_target_dir(index, use_current=False)
+        else:
+            self._clear_project_tree_selection()
+            target_dir = self._norm_project_path(getattr(self, "project_dir", ""))
+
+        selected_paths = self._project_selected_paths()
+        clipboard_paths, _clipboard_cut = self._project_clipboard_payload()
+
+        menu = QMenu(self.tree_files)
+        new_file_action = menu.addAction("New File...", lambda: self.new_project_file(target_dir))
+        new_folder_action = menu.addAction("New Folder...", lambda: self.new_project_folder(target_dir))
+        new_file_action.setEnabled(bool(target_dir))
+        new_folder_action.setEnabled(bool(target_dir))
+        menu.addSeparator()
+
+        copy_action = menu.addAction("Copy", self.copy_project_selection)
+        cut_action = menu.addAction("Cut", self.cut_project_selection)
+        paste_action = menu.addAction("Paste", lambda: self.paste_project_clipboard(target_dir))
+        copy_action.setEnabled(bool(selected_paths))
+        cut_action.setEnabled(bool(selected_paths))
+        paste_action.setEnabled(bool(target_dir and clipboard_paths))
+        menu.addSeparator()
+
+        rename_action = menu.addAction("Rename...", self.rename_project_selection)
+        delete_action = menu.addAction("Delete...", self.delete_project_selection)
+        rename_action.setEnabled(len(selected_paths) == 1)
+        delete_action.setEnabled(bool(selected_paths))
+
+        menu.exec(self.tree_files.viewport().mapToGlobal(pos))
+
+    def new_project_file(self, target_dir=None):
+        target_dir = target_dir or self._project_target_dir()
+        if not target_dir:
+            return False
+        text, ok = QInputDialog.getText(self, "New File", "File name:")
+        if not ok:
+            return False
+        rel_path, error = self._validate_project_entry_path(text, allow_nested=True)
+        if error:
+            QMessageBox.warning(self, "New File", error)
+            return False
+        path = self._norm_project_path(os.path.join(target_dir, rel_path))
+        if not self._path_is_project_child(path):
+            QMessageBox.warning(self, "New File", "File must be inside the project.")
+            return False
+        if os.path.exists(path):
+            QMessageBox.warning(self, "New File", f"Already exists:\n{path}")
+            return False
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8"):
+                pass
+            self.statusBar().showMessage(f"Created file: {os.path.basename(path)}", 2200)
+            self._select_project_path_later(path)
+            self.open_file_in_tab(path)
+            return True
+        except Exception as exc:
+            QMessageBox.critical(self, "New File Failed", str(exc))
+            return False
+
+    def new_project_folder(self, target_dir=None):
+        target_dir = target_dir or self._project_target_dir()
+        if not target_dir:
+            return False
+        text, ok = QInputDialog.getText(self, "New Folder", "Folder name:")
+        if not ok:
+            return False
+        rel_path, error = self._validate_project_entry_path(text, allow_nested=True)
+        if error:
+            QMessageBox.warning(self, "New Folder", error)
+            return False
+        path = self._norm_project_path(os.path.join(target_dir, rel_path))
+        if not self._path_is_project_child(path):
+            QMessageBox.warning(self, "New Folder", "Folder must be inside the project.")
+            return False
+        if os.path.exists(path):
+            QMessageBox.warning(self, "New Folder", f"Already exists:\n{path}")
+            return False
+        try:
+            os.makedirs(path, exist_ok=False)
+            self.statusBar().showMessage(f"Created folder: {os.path.basename(path)}", 2200)
+            self._select_project_path_later(path)
+            return True
+        except Exception as exc:
+            QMessageBox.critical(self, "New Folder Failed", str(exc))
+            return False
+
+    def copy_project_selection(self):
+        return self._set_project_clipboard(self._project_selected_paths(), cut=False)
+
+    def cut_project_selection(self):
+        return self._set_project_clipboard(self._project_selected_paths(), cut=True)
+
+    def paste_project_clipboard(self, target_dir=None):
+        target_dir = target_dir or self._project_target_dir()
+        paths, cut = self._project_clipboard_payload()
+        if not target_dir or not paths:
+            return False
+        created = []
+        errors = []
+        for source in paths:
+            source = self._norm_project_path(source)
+            if not os.path.exists(source):
+                errors.append(f"Missing: {source}")
+                continue
+            if os.path.isdir(source) and self._path_is_inside(source, target_dir):
+                errors.append(f"Cannot paste a folder into itself: {source}")
+                continue
+            if cut and os.path.normcase(os.path.dirname(source)) == os.path.normcase(target_dir):
+                continue
+            destination = self._unique_project_destination(target_dir, os.path.basename(source))
+            try:
+                if cut:
+                    shutil.move(source, destination)
+                    self._update_open_editor_paths_after_move(source, destination)
+                elif os.path.isdir(source):
+                    shutil.copytree(source, destination)
+                else:
+                    shutil.copy2(source, destination)
+                created.append(destination)
+            except Exception as exc:
+                errors.append(f"{os.path.basename(source)}: {exc}")
+
+        if cut and created and not errors:
+            self._project_file_clipboard = None
+        if created:
+            self.statusBar().showMessage(
+                f"{'Moved' if cut else 'Pasted'} {len(created)} item(s).",
+                2200,
+            )
+            self._select_project_path_later(created[-1])
+        if errors:
+            QMessageBox.warning(self, "Paste Issues", "\n".join(errors[:8]))
+        return bool(created)
+
+    def rename_project_selection(self):
+        paths = self._project_selected_paths()
+        if len(paths) != 1:
+            return False
+        old_path = paths[0]
+        new_name, ok = QInputDialog.getText(self, "Rename", "New name:", text=os.path.basename(old_path))
+        if not ok:
+            return False
+        rel_name, error = self._validate_project_entry_path(new_name, allow_nested=False)
+        if error:
+            QMessageBox.warning(self, "Rename", error)
+            return False
+        new_path = self._norm_project_path(os.path.join(os.path.dirname(old_path), rel_name))
+        if os.path.normcase(old_path) == os.path.normcase(new_path):
+            return False
+        if os.path.exists(new_path):
+            QMessageBox.warning(self, "Rename", f"Already exists:\n{new_path}")
+            return False
+        try:
+            os.rename(old_path, new_path)
+            self._update_open_editor_paths_after_move(old_path, new_path)
+            self.statusBar().showMessage(f"Renamed to {os.path.basename(new_path)}", 2200)
+            self._select_project_path_later(new_path)
+            return True
+        except Exception as exc:
+            QMessageBox.critical(self, "Rename Failed", str(exc))
+            return False
+
+    def _open_editors_under_paths(self, paths):
+        matches = []
+        roots = [self._norm_project_path(path) for path in paths]
+        for editor, path in list(getattr(self, "tab_files", {}).items()):
+            norm_path = self._norm_project_path(path)
+            if any(
+                os.path.normcase(norm_path) == os.path.normcase(root)
+                or (os.path.isdir(root) and self._path_is_inside(root, norm_path))
+                for root in roots
+            ):
+                matches.append(editor)
+        return matches
+
+    def delete_project_selection(self):
+        paths = self._project_selected_paths()
+        if not paths:
+            return False
+        dirty_editors = [
+            editor for editor in self._open_editors_under_paths(paths)
+            if getattr(editor, "document", lambda: None)() is not None and editor.document().isModified()
+        ]
+        if dirty_editors:
+            QMessageBox.warning(self, "Delete", "Save or close modified files before deleting them.")
+            return False
+        names = "\n".join(os.path.basename(path) for path in paths[:8])
+        if len(paths) > 8:
+            names += f"\n... and {len(paths) - 8} more"
+        reply = QMessageBox.question(
+            self,
+            "Delete",
+            f"Delete selected item(s)?\n\n{names}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return False
+
+        open_editors = self._open_editors_under_paths(paths)
+        for editor in open_editors:
+            pane = self.find_editor_pane(editor)
+            if pane is not None:
+                index = pane.indexOf(editor)
+                if index >= 0:
+                    self.close_editor_tab(pane, index)
+
+        deleted = 0
+        errors = []
+        for path in sorted(paths, key=lambda p: len(p), reverse=True):
+            try:
+                if os.path.isdir(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+                deleted += 1
+            except Exception as exc:
+                errors.append(f"{os.path.basename(path)}: {exc}")
+        if deleted:
+            self.statusBar().showMessage(f"Deleted {deleted} item(s).", 2200)
+        if errors:
+            QMessageBox.warning(self, "Delete Issues", "\n".join(errors[:8]))
+        return deleted > 0
+
+    def _update_open_editor_paths_after_move(self, old_path, new_path):
+        old_path = self._norm_project_path(old_path)
+        new_path = self._norm_project_path(new_path)
+        old_is_dir = os.path.isdir(new_path)
+        for editor, path in list(getattr(self, "tab_files", {}).items()):
+            norm_path = self._norm_project_path(path)
+            if os.path.normcase(norm_path) == os.path.normcase(old_path):
+                mapped = new_path
+            elif old_is_dir and self._path_is_inside(old_path, norm_path):
+                mapped = os.path.join(new_path, os.path.relpath(norm_path, old_path))
+            else:
+                continue
+            if hasattr(self, "unregister_clangd_editor"):
+                self.unregister_clangd_editor(editor)
+            self.tab_files[editor] = self._norm_project_path(mapped)
+            if hasattr(self, "register_clangd_editor"):
+                self.register_clangd_editor(editor, self.tab_files[editor])
+        self.refresh_all_editor_tab_titles()
 
     def _editor_file_key(self, path):
         if not path:

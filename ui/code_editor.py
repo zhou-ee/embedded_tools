@@ -2,7 +2,7 @@ import re
 
 from PyQt6.QtCore import QPoint, QPointF, QRect, QRegularExpression, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
-    QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QPainter, QPolygonF, QSyntaxHighlighter,
+    QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QKeySequence, QPainter, QPolygonF, QSyntaxHighlighter,
     QTextCharFormat, QTextCursor, QTextFormat, QTextLayout, QTextOption,
 )
 from PyQt6.QtWidgets import (
@@ -1008,6 +1008,8 @@ class CodeEditor(QPlainTextEdit):
         super().mouseMoveEvent(event)
 
     def keyPressEvent(self, event):
+        if self._handle_standard_edit_shortcut(event):
+            return
         if event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
             modifiers = event.modifiers()
             command_modifiers = (
@@ -1059,6 +1061,24 @@ class CodeEditor(QPlainTextEdit):
         if event.key() in {Qt.Key.Key_Control, Qt.Key.Key_Meta}:
             self.update_jump_hover(self._last_mouse_pos, event.modifiers() | QApplication.keyboardModifiers())
         super().keyPressEvent(event)
+
+    def _handle_standard_edit_shortcut(self, event):
+        if event.matches(QKeySequence.StandardKey.Undo):
+            self.undo()
+        elif event.matches(QKeySequence.StandardKey.Redo):
+            self.redo()
+        elif event.matches(QKeySequence.StandardKey.Cut):
+            self.cut()
+        elif event.matches(QKeySequence.StandardKey.Copy):
+            self.copy()
+        elif event.matches(QKeySequence.StandardKey.Paste):
+            self.paste()
+        elif event.matches(QKeySequence.StandardKey.SelectAll):
+            self.selectAll()
+        else:
+            return False
+        event.accept()
+        return True
 
     def keyReleaseEvent(self, event):
         super().keyReleaseEvent(event)

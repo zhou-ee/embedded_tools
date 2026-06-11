@@ -19,7 +19,7 @@ def main():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
     from PyQt6.QtCore import QCoreApplication, QEvent, Qt
-    from PyQt6.QtGui import QTextCursor
+    from PyQt6.QtGui import QKeyEvent, QTextCursor
     from PyQt6.QtWidgets import QApplication
     from ui.project_tree import ProjectFileIconProvider
     from ui.scope_window import ScopeWindow
@@ -63,6 +63,12 @@ def main():
             assert abs(total_width - viewport_width) <= count + 2, (total_width, viewport_width)
         else:
             assert total_width >= min_total
+
+    def send_key(widget, key, modifiers=Qt.KeyboardModifier.NoModifier):
+        event = QKeyEvent(QEvent.Type.KeyPress, key, modifiers)
+        QApplication.sendEvent(widget, event)
+        app.processEvents()
+        assert event.isAccepted()
 
     assert window.activate_debug_widget(window.tbl_breakpoints.parentWidget())
     app.processEvents()
@@ -205,6 +211,31 @@ def main():
         assert editor is not None and window.tab_files.get(editor) == source_path
         source_pane = window.find_editor_pane(editor)
         assert source_pane is not None
+        editor.setFocus()
+        app.processEvents()
+        shortcut_before = editor.toPlainText()
+        cursor = editor.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        editor.setTextCursor(cursor)
+        cursor.insertText("\nint shortcut_value = 7;")
+        shortcut_after = editor.toPlainText()
+        assert shortcut_after != shortcut_before
+        send_key(editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        assert editor.toPlainText() == shortcut_before
+        send_key(editor, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+        assert editor.toPlainText() == shortcut_after
+        send_key(editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        assert editor.toPlainText() == shortcut_before
+        send_key(
+            editor,
+            Qt.Key.Key_Z,
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+        )
+        assert editor.toPlainText() == shortcut_after
+        send_key(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        assert editor.textCursor().hasSelection()
+        assert len(editor.textCursor().selectedText()) >= len(shortcut_after)
+
         window.move_editor_tab_to_zone(source_pane, editor, "floating")
         app.processEvents()
         assert len(window.editor_floating_dialogs) == 1
