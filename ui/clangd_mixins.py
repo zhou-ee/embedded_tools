@@ -1,5 +1,6 @@
 import os
 import json
+import re
 
 from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QTextCursor
@@ -63,7 +64,7 @@ class ClangdIntegrationMixin:
         version = self.clangd_client.did_open(path, editor.toPlainText())
         if version:
             editor._clangd_version = version
-            self.schedule_clangd_semantic_tokens(editor, delay_ms=650)
+            self.schedule_clangd_semantic_tokens(editor, delay_ms=40)
 
     def unregister_clangd_editor(self, editor):
         path = getattr(self, "tab_files", {}).get(editor, "")
@@ -96,7 +97,7 @@ class ClangdIntegrationMixin:
             timer.setSingleShot(True)
             timer.timeout.connect(lambda e=editor: self.flush_clangd_editor_change(e))
             self._clangd_change_timers[editor] = timer
-        timer.start(250)
+        timer.start(180)
 
     def flush_clangd_editor_change(self, editor):
         path = getattr(self, "tab_files", {}).get(editor, "")
@@ -107,7 +108,7 @@ class ClangdIntegrationMixin:
             editor._clangd_version = version
             self.schedule_clangd_semantic_tokens(editor)
 
-    def schedule_clangd_semantic_tokens(self, editor, delay_ms=400):
+    def schedule_clangd_semantic_tokens(self, editor, delay_ms=120):
         path = getattr(self, "tab_files", {}).get(editor, "")
         if not path or not hasattr(self, "clangd_client") or not is_cpp_source(path):
             return
@@ -460,7 +461,7 @@ class ClangdIntegrationMixin:
         if text.endswith("Ready."):
             for editor, path in list(getattr(self, "tab_files", {}).items()):
                 if is_cpp_source(path):
-                    self.schedule_clangd_semantic_tokens(editor, delay_ms=200)
+                    self.schedule_clangd_semantic_tokens(editor, delay_ms=20)
 
     def on_clangd_preferences_changed(self):
         for editor in list(getattr(self, "tab_files", {}).keys()):
@@ -511,6 +512,37 @@ class ClangdIntegrationMixin:
         column = self._utf16_to_python_index(block.text(), int(character or 0))
         return block.position() + column
 
+    def _expand_diagnostic_to_visible_range(self, editor, start_pos, end_pos):
+        text = editor.toPlainText()
+        text_len = len(text)
+        if text_len <= 0:
+            return 0, 1
+        start = max(0, min(int(start_pos or 0), text_len))
+        end = max(start, min(int(end_pos or start), text_len))
+        if end > start and text[start:end].strip():
+            return start, end - start
+
+        search_from = min(start, text_len - 1)
+        index = search_from
+        while index >= 0 and text[index].isspace():
+            index -= 1
+        if index < 0:
+            index = search_from
+            while index < text_len and text[index].isspace():
+                index += 1
+        if index < 0 or index >= text_len:
+            return max(0, min(start, text_len - 1)), 1
+
+        if re.match(r"[A-Za-z0-9_]", text[index]):
+            token_start = index
+            token_end = index + 1
+            while token_start > 0 and re.match(r"[A-Za-z0-9_]", text[token_start - 1]):
+                token_start -= 1
+            while token_end < text_len and re.match(r"[A-Za-z0-9_]", text[token_end]):
+                token_end += 1
+            return token_start, max(1, token_end - token_start)
+        return index, 1
+
     def _decode_lsp_diagnostics(self, editor, diagnostics):
         decoded = []
         for diagnostic in diagnostics[:1000]:
@@ -526,9 +558,12 @@ class ClangdIntegrationMixin:
             end_pos = self._lsp_line_char_to_offset(
                 editor, end.get("line", 0), end.get("character", 0)
             )
+            visible_start, visible_length = self._expand_diagnostic_to_visible_range(editor, start_pos, end_pos)
             decoded.append({
-                "start": start_pos,
-                "length": max(1, end_pos - start_pos),
+                "start": visible_start,
+                "length": visible_length,
+                "lsp_start": start_pos,
+                "lsp_length": max(0, end_pos - start_pos),
                 "severity": int(diagnostic.get("severity", 3) or 3),
                 "message": str(diagnostic.get("message", "") or ""),
                 "source": str(diagnostic.get("source", "") or ""),

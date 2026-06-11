@@ -1,6 +1,6 @@
 import re
 
-from PyQt6.QtCore import QPoint, QPointF, QRect, QRegularExpression, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor, QFont, QFontDatabase, QFontMetrics, QFontMetricsF, QKeySequence, QPainter, QPolygonF, QSyntaxHighlighter,
     QStandardItem, QStandardItemModel, QTextCharFormat, QTextCursor, QTextFormat, QTextLayout, QTextOption,
@@ -27,9 +27,6 @@ def create_code_font(point_size=10):
 class CCppHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
         super().__init__(document)
-        self.commentStartExpression = QRegularExpression(r"/\*")
-        self.commentEndExpression = QRegularExpression(r"\*/")
-        self.highlightingRules = []
         self.semantic_tokens = {}
         self.semantic_token_formats = {}
         self.refresh_theme()
@@ -78,56 +75,8 @@ class CCppHighlighter(QSyntaxHighlighter):
 
     def refresh_theme(self):
         colors = self._syntax_colors()
-        self.highlightingRules = []
-
-        keywordFormat = self._make_format(colors["keyword"], bold=True)
-        keywords = ["return", "if", "else", "for", "while", "do", "switch",
-                    "case", "default", "break", "continue", "struct", "class",
-                    "public", "private", "protected", "static", "const",
-                    "inline", "namespace", "using", "template", "typename",
-                    "new", "delete", "sizeof", "typedef", "virtual", "override",
-                    "extern", "volatile", "nullptr"]
-        for word in keywords:
-            self.highlightingRules.append(
-                (QRegularExpression(rf"\b{word}\b"), keywordFormat))
-
-        typeFormat = self._make_format(colors["type"])
-        types = ["int", "float", "double", "char", "void", "bool", "unsigned",
-                 "signed", "short", "long", "size_t", "uint8_t", "uint16_t",
-                 "uint32_t", "int8_t", "int16_t", "int32_t", "auto"]
-        for word in types:
-            self.highlightingRules.append(
-                (QRegularExpression(rf"\b{word}\b"), typeFormat))
-
-        preprocessorFormat = self._make_format(colors["preprocessor"])
-        self.highlightingRules.append(
-            (QRegularExpression(r"#[^\n]*"), preprocessorFormat))
-
-        functionFormat = self._make_format(colors["function"])
-        self.highlightingRules.append(
-            (QRegularExpression(r"\b[A-Za-z0-9_]+(?=\()"), functionFormat))
-
-        numberFormat = self._make_format(colors["number"])
-        self.highlightingRules.append((QRegularExpression(
-            r"\b[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?([fFlL]?)\b"), numberFormat))
-        self.highlightingRules.append(
-            (QRegularExpression(r"\B\.[0-9]+([eE][+-]?[0-9]+)?([fFlL]?)\b"),
-             numberFormat))
-        self.highlightingRules.append(
-            (QRegularExpression(r"\b0[xX][0-9a-fA-F]+\b"), numberFormat))
-
-        stringFormat = self._make_format(colors["string"])
-        self.highlightingRules.append(
-            (QRegularExpression(r"\"[^\"]*\""), stringFormat))
-        self.highlightingRules.append(
-            (QRegularExpression(r"\'[^\']*\'"), stringFormat))
-
-        self.singleLineCommentFormat = self._make_format(colors["comment"], italic=True)
-        self.highlightingRules.append(
-            (QRegularExpression(r"//[^\n]*"), self.singleLineCommentFormat))
-
-        self.multiLineCommentFormat = self._make_format(colors["comment"], italic=True)
         self.semantic_token_formats = {
+            "keyword": self._make_format(colors["keyword"], bold=True),
             "namespace": self._make_format(colors["namespace"]),
             "type": self._make_format(colors["type"]),
             "class": self._make_format(colors["type"]),
@@ -141,35 +90,13 @@ class CCppHighlighter(QSyntaxHighlighter):
             "function": self._make_format(colors["function"]),
             "method": self._make_format(colors["function"]),
             "macro": self._make_format(colors["macro"]),
+            "comment": self._make_format(colors["comment"], italic=True),
+            "string": self._make_format(colors["string"]),
+            "number": self._make_format(colors["number"]),
         }
         self.rehighlight()
 
     def highlightBlock(self, text):
-        for pattern, fmt in self.highlightingRules:
-            matchIterator = pattern.globalMatch(text)
-            while matchIterator.hasNext():
-                match = matchIterator.next()
-                self.setFormat(match.capturedStart(), match.capturedLength(), fmt)
-
-        self.setCurrentBlockState(0)
-        startIndex = 0
-        if self.previousBlockState() != 1:
-            match = self.commentStartExpression.match(text)
-            startIndex = match.capturedStart()
-
-        while startIndex >= 0:
-            match = self.commentEndExpression.match(text, startIndex)
-            endIndex = match.capturedStart()
-            commentLength = 0
-            if endIndex == -1:
-                self.setCurrentBlockState(1)
-                commentLength = len(text) - startIndex
-            else:
-                commentLength = endIndex - startIndex + match.capturedLength()
-            self.setFormat(startIndex, commentLength, self.multiLineCommentFormat)
-            match = self.commentStartExpression.match(text, startIndex + commentLength)
-            startIndex = match.capturedStart()
-
         self._apply_semantic_tokens(text)
 
     def set_semantic_tokens(self, tokens):
@@ -216,103 +143,13 @@ class CCppHighlighter(QSyntaxHighlighter):
 class CMakeHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
         super().__init__(document)
-        self.highlightingRules = []
         self.refresh_theme()
 
-    def _is_dark_mode(self):
-        app = QApplication.instance()
-        if app is None:
-            return True
-        value = app.property("is_dark_mode")
-        return True if value is None else bool(value)
-
-    def _make_format(self, color, bold=False, italic=False):
-        fmt = QTextCharFormat()
-        fmt.setForeground(QColor(color))
-        if bold:
-            fmt.setFontWeight(QFont.Weight.Bold)
-        fmt.setFontItalic(bool(italic))
-        return fmt
-
-    def _syntax_colors(self):
-        if self._is_dark_mode():
-            return {
-                "command": "#61afef",
-                "keyword": "#c678dd",
-                "variable": "#56b6c2",
-                "string": "#98c379",
-                "number": "#d19a66",
-                "comment": "#5c6370",
-            }
-        return {
-            "command": "#4078f2",
-            "keyword": "#a626a4",
-            "variable": "#0184bc",
-            "string": "#50a14f",
-            "number": "#986801",
-            "comment": "#a0a1a7",
-        }
-
     def refresh_theme(self):
-        colors = self._syntax_colors()
-        self.highlightingRules = []
-
-        command_format = self._make_format(colors["command"])
-        commands = [
-            "add_compile_definitions", "add_compile_options", "add_custom_command",
-            "add_custom_target", "add_definitions", "add_executable",
-            "add_library", "add_subdirectory", "cmake_minimum_required",
-            "configure_file", "enable_language", "file", "find_package",
-            "get_filename_component", "include", "include_directories",
-            "link_directories", "list", "message", "option", "project",
-            "set", "set_property", "target_compile_definitions",
-            "target_compile_features", "target_compile_options",
-            "target_include_directories", "target_link_libraries",
-            "target_link_options", "target_sources"
-        ]
-        for word in commands:
-            self.highlightingRules.append(
-                (QRegularExpression(rf"(?i)\b{word}\b(?=\s*\()"), command_format))
-        self.highlightingRules.append(
-            (QRegularExpression(r"(?i)\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\()"), command_format))
-
-        keyword_format = self._make_format(colors["keyword"], bold=True)
-        keywords = [
-            "if", "elseif", "else", "endif", "foreach", "endforeach",
-            "while", "endwhile", "function", "endfunction", "macro",
-            "endmacro", "return", "break", "continue", "AND", "OR", "NOT",
-            "ON", "OFF", "TRUE", "FALSE", "STREQUAL", "MATCHES", "EXISTS",
-            "DEFINED", "CACHE", "FORCE", "PUBLIC", "PRIVATE", "INTERFACE"
-        ]
-        for word in keywords:
-            self.highlightingRules.append(
-                (QRegularExpression(rf"(?i)\b{word}\b"), keyword_format))
-
-        variable_format = self._make_format(colors["variable"])
-        self.highlightingRules.append(
-            (QRegularExpression(r"\$\{[^}\n]+\}"), variable_format))
-        self.highlightingRules.append(
-            (QRegularExpression(r"\$<[^>\n]+>"), variable_format))
-
-        string_format = self._make_format(colors["string"])
-        self.highlightingRules.append(
-            (QRegularExpression(r"\"([^\"\\]|\\.)*\""), string_format))
-
-        number_format = self._make_format(colors["number"])
-        self.highlightingRules.append(
-            (QRegularExpression(r"\b[0-9]+(\.[0-9]+)?\b"), number_format))
-
-        comment_format = self._make_format(colors["comment"], italic=True)
-        self.highlightingRules.append(
-            (QRegularExpression(r"#[^\n]*"), comment_format))
         self.rehighlight()
 
     def highlightBlock(self, text):
-        for pattern, fmt in self.highlightingRules:
-            match_iterator = pattern.globalMatch(text)
-            while match_iterator.hasNext():
-                match = match_iterator.next()
-                self.setFormat(match.capturedStart(), match.capturedLength(), fmt)
+        return
 
 
 class LineNumberArea(QWidget):
@@ -844,7 +681,7 @@ class CodeEditor(QPlainTextEdit):
         point_size = max(1, int(font.pointSize() or 10))
         if self.is_dark_mode():
             bg = "#282c34"
-            fg = "#abb2bf"
+            fg = "#d7dde8"
             selection_bg = "#3e5f9f"
             selection_fg = "#ffffff"
         else:
@@ -1603,7 +1440,13 @@ class CodeEditor(QPlainTextEdit):
             start = max(0, min(int(diagnostic.get("start", 0)), document_limit))
             length = max(1, int(diagnostic.get("length", 1)))
             end = min(start + length, document_limit)
-            if any(start <= candidate < max(start + 1, end) for candidate in candidates):
+            lsp_start = max(0, min(int(diagnostic.get("lsp_start", start)), document_limit))
+            lsp_length = max(0, int(diagnostic.get("lsp_length", length)))
+            lsp_end = min(lsp_start + lsp_length, document_limit)
+            in_visible_range = any(start <= candidate < max(start + 1, end) for candidate in candidates)
+            in_lsp_range = any(lsp_start <= candidate < max(lsp_start + 1, lsp_end) for candidate in candidates)
+            near_zero_width_lsp = lsp_length == 0 and any(abs(candidate - lsp_start) <= 1 for candidate in candidates)
+            if in_visible_range or in_lsp_range or near_zero_width_lsp:
                 key = (
                     start,
                     length,
