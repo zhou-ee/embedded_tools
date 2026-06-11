@@ -2,6 +2,7 @@ import os
 import re
 import json
 import shutil
+import tempfile
 from bisect import bisect_right
 from PyQt6.QtWidgets import (
     QFileDialog, QMessageBox, QApplication, QPlainTextEdit, QMenu, QInputDialog
@@ -19,6 +20,7 @@ SEARCH_BINARY_EXTENSIONS = {
     ".bmp", ".ico", ".zip", ".7z", ".rar", ".pdf",
 }
 PROJECT_CLIPBOARD_MIME = "application/x-embedded-tool-project-files"
+PROJECT_UNDO_LIMIT = 30
 
 
 def _literal_matches_in_text(text, query, case_sensitive=False, limit=None):
@@ -113,6 +115,8 @@ class EditorManagementMixin:
     def select_project_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Open CMake Project")
         if folder:
+            if hasattr(self, "cleanup_project_undo_history"):
+                self.cleanup_project_undo_history()
             self.project_dir = folder
             self.elf_parser = None
             self.current_firmware_path = None
@@ -156,6 +160,8 @@ class EditorManagementMixin:
         if not folder or not os.path.isdir(folder):
             return False
 
+        if hasattr(self, "cleanup_project_undo_history"):
+            self.cleanup_project_undo_history()
         self.project_dir = folder
         self.elf_parser = None
         self.current_firmware_path = None
@@ -227,6 +233,10 @@ class EditorManagementMixin:
             return []
         selection = self.tree_files.selectionModel()
         indexes = selection.selectedRows(0) if selection is not None else []
+        if not indexes:
+            current = self.tree_files.currentIndex()
+            if current.isValid():
+                indexes = [current.siblingAtColumn(0)]
         paths = []
         seen = set()
         for index in indexes:
@@ -303,6 +313,197 @@ class EditorManagementMixin:
             if not os.path.exists(candidate):
                 return candidate
             index += 1
+
+    def _project_undo_stack_ref(self):
+        stack = getattr(self, "_project_undo_stack", None)
+        if stack is None:
+            stack = []
+            self._project_undo_stack = stack
+        return stack
+
+    def _project_undo_trash_root(self):
+        root = getattr(self, "_project_undo_trash", "")
+        if root and os.path.isdir(root):
+            return root
+        root = tempfile.mkdtemp(prefix="embedded_tool_project_undo_")
+        self._project_undo_trash = root
+        return root
+
+    def _project_undo_label(self, action=None):
+        if action is None:
+            stack = self._project_undo_stack_ref()
+            action = stack[-1] if stack else None
+        return str((action or {}).get("label", "") or "")
+
+    def _discard_project_undo_action(self, action):
+        for entry in (action or {}).get("deleted", []) or []:
+            backup = entry.get("backup")
+            if backup and os.path.exists(backup):
+                try:
+                    if os.path.isdir(backup):
+                        shutil.rmtree(backup)
+                    else:
+                        os.remove(backup)
+                except Exception:
+                    pass
+
+    def _push_project_undo(self, action):
+        if not action:
+            return
+        stack = self._project_undo_stack_ref()
+        stack.append(action)
+        while len(stack) > PROJECT_UNDO_LIMIT:
+            self._discard_project_undo_action(stack.pop(0))
+
+    def cleanup_project_undo_history(self):
+        for action in list(getattr(self, "_project_undo_stack", []) or []):
+            self._discard_project_undo_action(action)
+        self._project_undo_stack = []
+        root = getattr(self, "_project_undo_trash", "")
+        if root and os.path.isdir(root):
+            try:
+                shutil.rmtree(root)
+            except Exception:
+                pass
+        self._project_undo_trash = ""
+
+    def _project_top_level_paths(self, paths):
+        normalized = []
+        seen = set()
+        for path in paths or []:
+            norm_path = self._norm_project_path(path)
+            key = os.path.normcase(norm_path)
+            if norm_path and key not in seen:
+                normalized.append(norm_path)
+                seen.add(key)
+
+        top_level = []
+        for path in sorted(normalized, key=len):
+            if any(os.path.isdir(parent) and self._path_is_inside(parent, path) for parent in top_level):
+                continue
+            top_level.append(path)
+        return top_level
+
+    def _remove_project_path_for_undo(self, path):
+        path = self._norm_project_path(path)
+        if not path or not self._path_is_project_child(path) or not os.path.exists(path):
+            return True
+        if os.path.normcase(path) == os.path.normcase(self._norm_project_path(getattr(self, "project_dir", ""))):
+            return False
+        if os.path.isdir(path):
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+        return True
+
+    def _undo_created_project_paths(self, paths):
+        dirty_editors = [
+            editor for editor in self._open_editors_under_paths(paths)
+            if getattr(editor, "document", lambda: None)() is not None and editor.document().isModified()
+        ]
+        if dirty_editors:
+            QMessageBox.warning(self, "Undo", "Save or close modified files before undoing this file operation.")
+            return False
+
+        open_editors = self._open_editors_under_paths(paths)
+        for editor in open_editors:
+            pane = self.find_editor_pane(editor)
+            if pane is not None:
+                index = pane.indexOf(editor)
+                if index >= 0:
+                    self.close_editor_tab(pane, index)
+
+        errors = []
+        for path in sorted(paths or [], key=lambda value: len(str(value)), reverse=True):
+            try:
+                if not self._remove_project_path_for_undo(path):
+                    errors.append(os.path.basename(path))
+            except Exception as exc:
+                errors.append(f"{os.path.basename(path)}: {exc}")
+        if errors:
+            QMessageBox.warning(self, "Undo Issues", "\n".join(errors[:8]))
+            return False
+        return True
+
+    def _undo_project_moves(self, moves):
+        errors = []
+        restored = []
+        for move in reversed(moves or []):
+            old_path = self._norm_project_path(move.get("old", ""))
+            new_path = self._norm_project_path(move.get("new", ""))
+            if not old_path or not new_path:
+                continue
+            if not os.path.exists(new_path):
+                errors.append(f"Missing: {new_path}")
+                continue
+            if os.path.exists(old_path):
+                errors.append(f"Already exists: {old_path}")
+                continue
+            try:
+                os.makedirs(os.path.dirname(old_path), exist_ok=True)
+                shutil.move(new_path, old_path)
+                self._update_open_editor_paths_after_move(new_path, old_path)
+                restored.append(old_path)
+            except Exception as exc:
+                errors.append(f"{os.path.basename(new_path)}: {exc}")
+
+        if errors:
+            QMessageBox.warning(self, "Undo Issues", "\n".join(errors[:8]))
+        if restored:
+            self._select_project_path_later(restored[-1])
+        return bool(restored) and not errors
+
+    def _undo_project_delete(self, entries):
+        errors = []
+        restored = []
+        for entry in reversed(entries or []):
+            original = self._norm_project_path(entry.get("original", ""))
+            backup = entry.get("backup", "")
+            if not original or not backup:
+                continue
+            if not os.path.exists(backup):
+                errors.append(f"Backup missing: {original}")
+                continue
+            if os.path.exists(original):
+                errors.append(f"Already exists: {original}")
+                continue
+            try:
+                os.makedirs(os.path.dirname(original), exist_ok=True)
+                shutil.move(backup, original)
+                restored.append(original)
+            except Exception as exc:
+                errors.append(f"{os.path.basename(original)}: {exc}")
+
+        if errors:
+            QMessageBox.warning(self, "Undo Issues", "\n".join(errors[:8]))
+        if restored:
+            self._select_project_path_later(restored[-1])
+        return bool(restored) and not errors
+
+    def undo_project_file_operation(self):
+        stack = self._project_undo_stack_ref()
+        if not stack:
+            self.statusBar().showMessage("No project file operation to undo.", 1800)
+            return False
+
+        action = stack[-1]
+        kind = action.get("kind")
+        ok = False
+        if kind in ("create", "paste_copy"):
+            ok = self._undo_created_project_paths(action.get("created", []))
+        elif kind in ("rename", "move"):
+            ok = self._undo_project_moves(action.get("moves", []))
+        elif kind == "delete":
+            ok = self._undo_project_delete(action.get("deleted", []))
+        else:
+            stack.pop()
+            return False
+
+        if not ok:
+            return False
+        stack.pop()
+        self.statusBar().showMessage(f"Undid {self._project_undo_label(action)}.", 2200)
+        return True
 
     def _select_project_path_later(self, path):
         if not path or not hasattr(self, "tree_files"):
@@ -523,6 +724,7 @@ class EditorManagementMixin:
 
         selected_paths = self._project_selected_paths()
         clipboard_paths, _clipboard_cut = self._project_clipboard_payload()
+        undo_label = self._project_undo_label()
 
         menu = QMenu(self.tree_files)
         new_file_action = menu.addAction("New File...", lambda: self.new_project_file(target_dir))
@@ -543,6 +745,13 @@ class EditorManagementMixin:
         delete_action = menu.addAction("Delete...", self.delete_project_selection)
         rename_action.setEnabled(len(selected_paths) == 1)
         delete_action.setEnabled(bool(selected_paths))
+        menu.addSeparator()
+
+        undo_action = menu.addAction(
+            f"Undo {undo_label}" if undo_label else "Undo",
+            self.undo_project_file_operation,
+        )
+        undo_action.setEnabled(bool(undo_label))
 
         menu.exec(self.tree_files.viewport().mapToGlobal(pos))
 
@@ -568,6 +777,11 @@ class EditorManagementMixin:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8"):
                 pass
+            self._push_project_undo({
+                "kind": "create",
+                "label": "Create File",
+                "created": [path],
+            })
             self.statusBar().showMessage(f"Created file: {os.path.basename(path)}", 2200)
             self._select_project_path_later(path)
             self.open_file_in_tab(path)
@@ -596,6 +810,11 @@ class EditorManagementMixin:
             return False
         try:
             os.makedirs(path, exist_ok=False)
+            self._push_project_undo({
+                "kind": "create",
+                "label": "Create Folder",
+                "created": [path],
+            })
             self.statusBar().showMessage(f"Created folder: {os.path.basename(path)}", 2200)
             self._select_project_path_later(path)
             return True
@@ -615,6 +834,7 @@ class EditorManagementMixin:
         if not target_dir or not paths:
             return False
         created = []
+        moves = []
         errors = []
         for source in paths:
             source = self._norm_project_path(source)
@@ -631,6 +851,7 @@ class EditorManagementMixin:
                 if cut:
                     shutil.move(source, destination)
                     self._update_open_editor_paths_after_move(source, destination)
+                    moves.append({"old": source, "new": destination})
                 elif os.path.isdir(source):
                     shutil.copytree(source, destination)
                 else:
@@ -642,6 +863,18 @@ class EditorManagementMixin:
         if cut and created and not errors:
             self._project_file_clipboard = None
         if created:
+            if cut and moves:
+                self._push_project_undo({
+                    "kind": "move",
+                    "label": "Move",
+                    "moves": moves,
+                })
+            elif not cut:
+                self._push_project_undo({
+                    "kind": "paste_copy",
+                    "label": "Paste",
+                    "created": created,
+                })
             self.statusBar().showMessage(
                 f"{'Moved' if cut else 'Pasted'} {len(created)} item(s).",
                 2200,
@@ -672,6 +905,11 @@ class EditorManagementMixin:
         try:
             os.rename(old_path, new_path)
             self._update_open_editor_paths_after_move(old_path, new_path)
+            self._push_project_undo({
+                "kind": "rename",
+                "label": "Rename",
+                "moves": [{"old": old_path, "new": new_path}],
+            })
             self.statusBar().showMessage(f"Renamed to {os.path.basename(new_path)}", 2200)
             self._select_project_path_later(new_path)
             return True
@@ -693,7 +931,7 @@ class EditorManagementMixin:
         return matches
 
     def delete_project_selection(self):
-        paths = self._project_selected_paths()
+        paths = self._project_top_level_paths(self._project_selected_paths())
         if not paths:
             return False
         dirty_editors = [
@@ -726,16 +964,28 @@ class EditorManagementMixin:
 
         deleted = 0
         errors = []
+        deleted_entries = []
+        action_dir = ""
         for path in sorted(paths, key=lambda p: len(p), reverse=True):
             try:
-                if os.path.isdir(path):
-                    shutil.rmtree(path)
-                else:
-                    os.remove(path)
+                if not action_dir:
+                    action_dir = tempfile.mkdtemp(prefix="delete_", dir=self._project_undo_trash_root())
+                backup_name = f"{deleted}_{os.path.basename(path)}"
+                backup_path = os.path.join(action_dir, backup_name)
+                shutil.move(path, backup_path)
+                deleted_entries.append({
+                    "original": path,
+                    "backup": backup_path,
+                })
                 deleted += 1
             except Exception as exc:
                 errors.append(f"{os.path.basename(path)}: {exc}")
         if deleted:
+            self._push_project_undo({
+                "kind": "delete",
+                "label": "Delete",
+                "deleted": deleted_entries,
+            })
             self.statusBar().showMessage(f"Deleted {deleted} item(s).", 2200)
         if errors:
             QMessageBox.warning(self, "Delete Issues", "\n".join(errors[:8]))

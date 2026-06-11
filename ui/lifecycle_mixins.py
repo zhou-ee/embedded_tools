@@ -74,6 +74,9 @@ class LifecycleMixin:
         if hasattr(self, "stop_clangd"):
             self.stop_clangd()
 
+        if hasattr(self, "cleanup_project_undo_history"):
+            self.cleanup_project_undo_history()
+
         if self.scope_process and self.scope_process.is_alive():
             self.scope_process.terminate()
             self.scope_process.join(0.5)

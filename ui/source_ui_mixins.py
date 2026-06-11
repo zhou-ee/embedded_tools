@@ -266,6 +266,9 @@ class SourceUiMixin:
         shortcut_tree_delete = QShortcut(QKeySequence("Delete"), self.tree_files)
         shortcut_tree_delete.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         shortcut_tree_delete.activated.connect(self.delete_project_selection)
+        shortcut_tree_undo = QShortcut(QKeySequence("Ctrl+Z"), self.tree_files)
+        shortcut_tree_undo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        shortcut_tree_undo.activated.connect(self.undo_project_file_operation)
         self.project_tool_frame = self.register_tool_window("project", "Project", self.tree_files, "project", "left")
 
         # Tab 2: Symbols List

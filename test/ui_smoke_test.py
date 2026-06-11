@@ -18,9 +18,11 @@ def main():
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-    from PyQt6.QtCore import QCoreApplication, QEvent, Qt
+    from PyQt6.QtCore import QCoreApplication, QEvent, QItemSelectionModel, Qt
     from PyQt6.QtGui import QKeyEvent, QTextCursor
+    from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication
+    import ui.editor_management_mixins as editor_management_mixins
     from ui.project_tree import ProjectFileIconProvider
     from ui.scope_window import ScopeWindow
     from ui.terminal_panel import TerminalPanel
@@ -69,6 +71,12 @@ def main():
         QApplication.sendEvent(widget, event)
         app.processEvents()
         assert event.isAccepted()
+
+    def key_click(widget, key, modifiers=Qt.KeyboardModifier.NoModifier):
+        widget.setFocus()
+        app.processEvents()
+        QTest.keyClick(widget, key, modifiers)
+        app.processEvents()
 
     assert window.activate_debug_widget(window.tbl_breakpoints.parentWidget())
     app.processEvents()
@@ -200,6 +208,104 @@ def main():
     assert window.activate_debug_widget(window.watch_tool_frame)
     window._dock_tool_window_to_area("watch", "right")
     app.processEvents()
+
+    def attach_project(project_dir):
+        project_dir = os.path.normpath(project_dir)
+        window.project_dir = project_dir
+        window.file_model.setRootPath(project_dir)
+        window.tree_files.setRootIndex(window.file_model.index(project_dir))
+        app.processEvents()
+
+    def select_project_path(path):
+        index = window.file_model.index(path)
+        assert wait_for(lambda: window.file_model.index(path).isValid(), 2.0), path
+        index = window.file_model.index(path)
+        selection = window.tree_files.selectionModel()
+        selection.select(
+            index,
+            QItemSelectionModel.SelectionFlag.ClearAndSelect
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        selection.setCurrentIndex(
+            index,
+            QItemSelectionModel.SelectionFlag.Current
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
+        window.tree_files.setCurrentIndex(index)
+        window.tree_files.setFocus()
+        app.processEvents()
+
+    with tempfile.TemporaryDirectory() as project_tmp:
+        attach_project(project_tmp)
+        src_path = os.path.join(project_tmp, "seed.txt")
+        with open(src_path, "w", encoding="utf-8") as handle:
+            handle.write("seed\n")
+        assert wait_for(lambda: window.file_model.index(src_path).isValid(), 2.0)
+
+        select_project_path(src_path)
+        assert window.copy_project_selection()
+        assert window.paste_project_clipboard(project_tmp)
+        pasted_path = os.path.join(project_tmp, "seed copy.txt")
+        assert os.path.exists(pasted_path)
+        key_click(window.tree_files, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        assert not os.path.exists(pasted_path)
+
+        rename_path = os.path.join(project_tmp, "rename_me.txt")
+        with open(rename_path, "w", encoding="utf-8") as handle:
+            handle.write("rename\n")
+        assert wait_for(lambda: window.file_model.index(rename_path).isValid(), 2.0)
+
+        real_input_dialog = editor_management_mixins.QInputDialog
+        real_message_box = editor_management_mixins.QMessageBox
+
+        class FakeInputDialog:
+            @staticmethod
+            def getText(*_args, **_kwargs):
+                return "renamed.txt", True
+
+        class FakeMessageBox:
+            StandardButton = real_message_box.StandardButton
+
+            @staticmethod
+            def question(*_args, **_kwargs):
+                return real_message_box.StandardButton.Yes
+
+            @staticmethod
+            def warning(*_args, **_kwargs):
+                return None
+
+            @staticmethod
+            def critical(*_args, **_kwargs):
+                return None
+
+        try:
+            editor_management_mixins.QInputDialog = FakeInputDialog
+            editor_management_mixins.QMessageBox = FakeMessageBox
+
+            select_project_path(rename_path)
+            assert window.rename_project_selection()
+            renamed_path = os.path.join(project_tmp, "renamed.txt")
+            assert os.path.exists(renamed_path)
+            assert not os.path.exists(rename_path)
+            key_click(window.tree_files, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+            assert os.path.exists(rename_path)
+            assert not os.path.exists(renamed_path)
+
+            delete_path = os.path.join(project_tmp, "delete_me.txt")
+            with open(delete_path, "w", encoding="utf-8") as handle:
+                handle.write("delete\n")
+            assert wait_for(lambda: window.file_model.index(delete_path).isValid(), 2.0)
+            select_project_path(delete_path)
+            assert window.delete_project_selection()
+            assert not os.path.exists(delete_path)
+            key_click(window.tree_files, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+            assert os.path.exists(delete_path)
+            with open(delete_path, "r", encoding="utf-8") as handle:
+                assert handle.read() == "delete\n"
+        finally:
+            editor_management_mixins.QInputDialog = real_input_dialog
+            editor_management_mixins.QMessageBox = real_message_box
+            window.cleanup_project_undo_history()
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         source_path = os.path.join(tmp_dir, "floating_editor.c")

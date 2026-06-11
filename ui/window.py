@@ -181,6 +181,17 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
             widget = widget.parentWidget()
         return False
 
+    def _event_belongs_to_project_tree(self, obj):
+        tree = getattr(self, "tree_files", None)
+        if tree is None:
+            return False
+        widget = self._widget_from_event_object(obj)
+        while widget:
+            if widget is tree:
+                return True
+            widget = widget.parentWidget()
+        return False
+
     def eventFilter(self, obj, event):
         if self._handle_tool_window_drag_event(obj, event):
             return True
@@ -192,6 +203,13 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
         if event.type() == QEvent.Type.MouseButtonPress:
             if hasattr(self, "handle_project_tree_mouse_press") and self.handle_project_tree_mouse_press(obj, event):
                 return True
+
+        if event.type() == QEvent.Type.KeyPress and self._event_belongs_to_project_tree(obj):
+            if event.matches(QKeySequence.StandardKey.Undo):
+                if hasattr(self, "undo_project_file_operation"):
+                    self.undo_project_file_operation()
+                    event.accept()
+                    return True
 
         if event.type() == QEvent.Type.FocusIn:
             self._remember_active_editor(self._editor_from_event_object(obj))
