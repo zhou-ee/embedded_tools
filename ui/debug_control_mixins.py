@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import QTimer
 
 from core.watch_expressions import (
+    build_watch_address_index,
     is_scoped_symbol_name,
     normalize_watch_expression,
     parse_watch_address_expression,
@@ -132,6 +133,8 @@ class DebugControlMixin:
             except: pass
             try: self.engine.sig_breakpoint_hit.disconnect()
             except: pass
+            try: self.engine.sig_target_state.disconnect()
+            except: pass
 
             self._zombie_engines.append(self.engine)
             zombie_ref = self.engine
@@ -139,6 +142,7 @@ class DebugControlMixin:
             self.engine = None
 
             self._set_monitor_button_running(False)
+            self._set_target_running_state(False)
             self.set_debug_controls_enabled(False)
             self.apply_theme()
             self.tree_watch.update_status("Stopped")
@@ -178,6 +182,7 @@ class DebugControlMixin:
             self.engine.sig_regs_and_stack.connect(self.on_regs_and_stack_received)
             self.engine.sig_svd_registers.connect(self.on_svd_registers_received)
             self.engine.sig_breakpoint_hit.connect(self.on_breakpoint_hit)
+            self.engine.sig_target_state.connect(self.on_target_state_changed)
 
             self.engine.start()
             self._log_monitor_event("INFO", "Monitor worker started. Waiting for target connection...")
@@ -191,6 +196,7 @@ class DebugControlMixin:
                 self.engine.set_breakpoint(bp)
 
             self._set_monitor_button_running(True)
+            self._set_target_running_state(False)
             self.set_debug_controls_enabled(True)
             self.apply_theme()
 
@@ -202,17 +208,30 @@ class DebugControlMixin:
         self._log_monitor_event("ERROR", error_msg, activate=True)
         if self.engine and self.engine.isRunning(): self.toggle_monitor()
         QMessageBox.critical(self, "Connection Error", error_msg)
+        self._set_target_running_state(False)
         self.set_debug_controls_enabled(False)
 
     def on_monitor_engine_stopped(self):
+        self._set_target_running_state(False)
         self._log_monitor_event("INFO", "Monitor process stopped.")
+
+    def on_target_state_changed(self, running):
+        running = bool(running)
+        self._set_target_running_state(running)
+        if running:
+            self.mark_target_running()
+        elif hasattr(self, "svd_panel"):
+            self.svd_panel.set_running_state(False)
 
     def on_monitor_status(self, message):
         text = str(message or "")
         self._log_monitor_event(self._monitor_log_level_for_status(text), text)
         self.statusBar().showMessage(text)
         if self._status_indicates_target_running(text):
+            self._set_target_running_state(True)
             self.mark_target_running()
+        elif self._status_indicates_target_halted(text):
+            self._set_target_running_state(False)
         if self.cb_backend.currentText() != "PyOCD":
             return
         if "target=" not in text:
@@ -237,6 +256,48 @@ class DebugControlMixin:
             or normalized.endswith("target is running")
         )
 
+    def _status_indicates_target_halted(self, text):
+        normalized = str(text or "").strip().lower()
+        if not normalized:
+            return False
+        return (
+            normalized == "halted"
+            or normalized.startswith("breakpoint hit:")
+            or normalized.endswith(" complete")
+            or normalized.startswith("step into complete")
+            or normalized.startswith("step over complete")
+            or normalized.startswith("step out complete")
+        )
+
+    def _set_target_running_state(self, running):
+        self._target_running = bool(running)
+        self._refresh_continue_halt_button()
+
+    def _refresh_continue_halt_button(self):
+        btn = getattr(self, "btn_continue", None)
+        if btn is None:
+            return
+        running = bool(getattr(self, "_target_running", False))
+        if running:
+            btn.setToolTip("Halt Target (F5)")
+            btn.setObjectName("IconToolButtonWarn")
+            btn.setProperty("iconKind", "halt")
+            btn.setProperty("iconAccent", False)
+            btn.setProperty("iconWarn", True)
+        else:
+            btn.setToolTip("Continue (F5)")
+            btn.setObjectName("IconToolButton")
+            btn.setProperty("iconKind", "continue")
+            btn.setProperty("iconAccent", True)
+            btn.setProperty("iconWarn", False)
+        if hasattr(self, "_apply_button_icon"):
+            self._apply_button_icon(btn)
+        style = btn.style()
+        if style:
+            style.unpolish(btn)
+            style.polish(btn)
+        btn.update()
+
     def ensure_debug_engine(self):
         if self.engine and self.engine.isRunning():
             return True
@@ -254,12 +315,20 @@ class DebugControlMixin:
         ):
             if btn is not None:
                 btn.setEnabled(bool(enabled))
+        self._refresh_continue_halt_button()
+
+    def toggle_continue_halt(self):
+        if bool(getattr(self, "_target_running", False)):
+            self.halt_target()
+        else:
+            self.continue_run()
 
     def continue_run(self):
         if not self.ensure_debug_engine():
             return
         if not self._ensure_pyocd_debug_target("Continue"):
             return
+        self._set_target_running_state(True)
         self.mark_target_running()
         self._log_monitor_event("INFO", "Continue requested.")
         self.engine.continue_run()
@@ -274,6 +343,7 @@ class DebugControlMixin:
             self.svd_panel.set_running_state(True)
         self._log_monitor_event("INFO", "Halt requested.")
         self.engine.halt_target()
+        self._set_target_running_state(False)
         self.statusBar().showMessage("Sent Halt Command")
 
     def step_into(self):
@@ -281,6 +351,7 @@ class DebugControlMixin:
             return
         if not self._ensure_pyocd_debug_target("Step Into"):
             return
+        self._set_target_running_state(True)
         self.mark_target_running()
         self._log_monitor_event("INFO", "Step into requested.")
         self.engine.step_into()
@@ -291,6 +362,7 @@ class DebugControlMixin:
             return
         if not self._ensure_pyocd_debug_target("Step Over"):
             return
+        self._set_target_running_state(True)
         self.mark_target_running()
         self._log_monitor_event("INFO", "Step over requested.")
         self.engine.step_over()
@@ -301,6 +373,7 @@ class DebugControlMixin:
             return
         if not self._ensure_pyocd_debug_target("Step Out"):
             return
+        self._set_target_running_state(True)
         self.mark_target_running()
         self._log_monitor_event("INFO", "Step out requested.")
         self.engine.step_out()
@@ -311,13 +384,16 @@ class DebugControlMixin:
             return
         if not self._ensure_pyocd_debug_target("Toggle Halt"):
             return
-        self.mark_target_running()
+        self._set_target_running_state(not bool(getattr(self, "_target_running", False)))
+        if bool(getattr(self, "_target_running", False)):
+            self.mark_target_running()
         self._log_monitor_event("INFO", "Toggle halt/resume requested.")
         self.engine.toggle_halt()
         QTimer.singleShot(200, self.request_regs_and_stack)
 
     def on_reset_click(self):
         if self.engine and self.engine.isRunning():
+            self._set_target_running_state(True)
             self.mark_target_running()
             self._log_monitor_event("INFO", "Reset requested.")
             self.engine.trigger_reset()
@@ -331,6 +407,14 @@ class DebugControlMixin:
     def sync_engine_targets(self):
         if self.engine and self.engine.isRunning():
             self.engine.update_targets(self.tree_watch.get_watch_symbols())
+
+    def _watch_address_index(self):
+        lookup = getattr(self, "symbol_lookup", None) or {}
+        signature = (id(lookup), len(lookup))
+        if getattr(self, "_watch_address_index_signature", None) != signature:
+            self._watch_address_index_cache = build_watch_address_index(lookup)
+            self._watch_address_index_signature = signature
+        return getattr(self, "_watch_address_index_cache", None)
 
     def add_watch_expression_from_input(self):
         editor = getattr(self, "le_watch_expr", None)
@@ -361,7 +445,7 @@ class DebugControlMixin:
 
         address_symbol, address_error = parse_watch_address_expression(
             expr,
-            getattr(self, "symbol_lookup", None) or {},
+            self._watch_address_index(),
         )
         if address_error:
             QMessageBox.warning(self, "Invalid Watch Address", address_error)

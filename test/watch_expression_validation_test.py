@@ -8,6 +8,7 @@ if ROOT_DIR not in sys.path:
 
 from core.types import SymbolInfo, SymbolMember
 from core.watch_expressions import (
+    build_watch_address_index,
     infer_watch_symbol_at_address,
     is_scoped_symbol_name,
     parse_watch_address_expression,
@@ -87,30 +88,43 @@ def test_bare_address_infers_top_level_symbol_type_when_available():
     symbol, error = parse_watch_address_expression("0x20000010", make_lookup())
     assert error == ""
     assert symbol is not None
-    assert symbol.name == "0x20000010 (sinx)"
+    assert symbol.name == "sinx @ 0x20000010"
     assert symbol.addr == 0x20000010
     assert symbol.type_name == "float"
     assert symbol.size == 4
     assert symbol.auto_refresh is True
+    assert symbol.watch_address_source == "sinx"
+    assert symbol.watch_address_inferred is True
 
 
 def test_bare_address_infers_member_symbol_type_when_available():
     symbol, error = parse_watch_address_expression("0x20000004", make_lookup())
     assert error == ""
     assert symbol is not None
-    assert symbol.name == "0x20000004 (testclass.sinx)"
+    assert symbol.name == "testclass.sinx @ 0x20000004"
     assert symbol.addr == 0x20000004
     assert symbol.type_name == "float"
     assert symbol.size == 4
+    assert symbol.watch_address_source == "testclass.sinx"
 
 
 def test_bare_address_can_infer_aggregate_root():
     symbol = infer_watch_symbol_at_address(0x20000000, make_lookup())
     assert symbol is not None
-    assert symbol.name == "0x20000000 (testclass)"
+    assert symbol.name == "testclass @ 0x20000000"
     assert symbol.type_name == "TestClass"
     assert symbol.size == 8
     assert len(symbol.members) == 2
+
+
+def test_address_index_reuses_prebuilt_symbol_lookup():
+    index = build_watch_address_index(make_lookup())
+    assert len(index) == 3
+    symbol, error = parse_watch_address_expression("0x20000004", index)
+    assert error == ""
+    assert symbol is not None
+    assert symbol.name == "testclass.sinx @ 0x20000004"
+    assert symbol.type_name == "float"
 
 
 def test_explicit_address_type_overrides_inferred_symbol_type():

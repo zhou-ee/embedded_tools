@@ -31,6 +31,7 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
         self.svd_parser = None
         self.current_execution_file = ""
         self.current_execution_line = 0
+        self._target_running = False
         self.execution_follow_threshold = 25
         self.editor_font_size = 10
         self._find_matches = []
@@ -41,6 +42,8 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
         self._nav_restoring = False
         self._source_resolve_cache = {}
         self._symbol_filter_cache = []
+        self._watch_address_index_cache = None
+        self._watch_address_index_signature = None
         self.project_dir = ""
         self.tab_files = {}  # 跟踪编辑器打开的文件：editor_widget -> file_path
         self.openocd_path = self.auto_detect_openocd()
@@ -104,7 +107,7 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
         shortcut_build = QShortcut(QKeySequence("Ctrl+B"), self)
         shortcut_build.activated.connect(self.start_build)
         shortcut_continue = QShortcut(QKeySequence("F5"), self)
-        shortcut_continue.activated.connect(self.continue_run)
+        shortcut_continue.activated.connect(self.toggle_continue_halt)
         shortcut_step_over = QShortcut(QKeySequence("F10"), self)
         shortcut_step_over.activated.connect(self.step_over)
         shortcut_step_into = QShortcut(QKeySequence("F11"), self)

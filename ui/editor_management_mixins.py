@@ -121,6 +121,8 @@ class EditorManagementMixin:
             self.clear_execution_location()
             self.all_symbols = []
             self.symbol_lookup = {}
+            self._watch_address_index_cache = None
+            self._watch_address_index_signature = None
             self.filter_symbols("")
             self.restore_breakpoints([])
 
@@ -162,6 +164,8 @@ class EditorManagementMixin:
         self.clear_execution_location()
         self.all_symbols = []
         self.symbol_lookup = {}
+        self._watch_address_index_cache = None
+        self._watch_address_index_signature = None
         self.filter_symbols("")
         self.restore_breakpoints([])
 

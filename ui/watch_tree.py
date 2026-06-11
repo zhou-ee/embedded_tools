@@ -57,6 +57,38 @@ class WatchTreeWidget(QTreeWidget):
         expr = str(getattr(sym, "expression", "") or getattr(sym, "name", "") or "").strip()
         return f"expr:{expr}"
 
+    def _format_addr(self, addr):
+        try:
+            return f"0x{int(addr):08X}"
+        except (TypeError, ValueError):
+            return ""
+
+    def _symbol_tooltip(self, sym):
+        if not sym:
+            return ""
+        lines = []
+        name = str(getattr(sym, "name", "") or "")
+        type_name = str(getattr(sym, "type_name", "") or "")
+        addr = self._format_addr(getattr(sym, "addr", 0))
+        size = int(getattr(sym, "size", 0) or 0)
+        source = str(getattr(sym, "watch_address_source", "") or "")
+        source_file = str(getattr(sym, "source_file", "") or "")
+        source_line = int(getattr(sym, "source_line", 0) or 0)
+
+        if name:
+            lines.append(name)
+        if type_name:
+            lines.append(f"Type: {type_name}")
+        if addr:
+            size_text = f", size {size} bytes" if size > 0 else ""
+            lines.append(f"Address: {addr}{size_text}")
+        if source:
+            lines.append(f"Inferred from: {source}")
+        if source_file:
+            location = f"{source_file}:{source_line}" if source_line > 0 else source_file
+            lines.append(f"Source: {location}")
+        return "\n".join(lines)
+
     def _get_color(self, role):
         app = QApplication.instance()
         is_dark = True
@@ -152,12 +184,19 @@ class WatchTreeWidget(QTreeWidget):
                 root.setToolTip(0, "GDB expression. Addressable scalar expressions refresh live after validation.")
                 root.setData(0, Qt.ItemDataRole.CheckStateRole, None)
             else:
-                root.setToolTip(
-                    0,
+                base_tip = self._symbol_tooltip(sym)
+                refresh_tip = (
                     "Auto refreshes at 5 Hz while the target is running."
                     if enabled else
                     "Refreshes when the target is halted by a breakpoint or Halt."
                 )
+                tooltip = "\n".join(part for part in (base_tip, refresh_tip) if part)
+                root.setToolTip(
+                    0,
+                    tooltip,
+                )
+                for col in range(1, self.columnCount()):
+                    root.setToolTip(col, base_tip)
                 root.setCheckState(
                     0,
                     Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked

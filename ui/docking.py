@@ -61,7 +61,7 @@ class FloatingDebugDialog(QDialog):
         self._shortcuts.append(shortcut)
 
     def _install_shortcuts(self):
-        self._add_shortcut("F5", self.owner.continue_run)
+        self._add_shortcut("F5", self.owner.toggle_continue_halt)
         self._add_shortcut("F10", self.owner.step_over)
         self._add_shortcut("F11", self.owner.step_into)
         self._add_shortcut("Shift+F11", self.owner.step_out)
@@ -148,7 +148,7 @@ class FloatingEditorDialog(QDialog):
         self._add_shortcut("Ctrl+R", lambda: self.owner.show_find_bar(replace_mode=True))
         self._add_shortcut("Ctrl+Alt+L", self.owner.format_current_file)
         self._add_shortcut("Ctrl+Alt+S", self.owner.open_preferences_dialog)
-        self._add_shortcut("F5", self.owner.continue_run)
+        self._add_shortcut("F5", self.owner.toggle_continue_halt)
         self._add_shortcut("F10", self.owner.step_over)
         self._add_shortcut("F11", self.owner.step_into)
         self._add_shortcut("Shift+F11", self.owner.step_out)
@@ -212,7 +212,7 @@ class FloatingToolDialog(QDialog):
         self._shortcuts.append(shortcut)
 
     def _install_shortcuts(self):
-        self._add_shortcut("F5", self.owner.continue_run)
+        self._add_shortcut("F5", self.owner.toggle_continue_halt)
         self._add_shortcut("F10", self.owner.step_over)
         self._add_shortcut("F11", self.owner.step_into)
         self._add_shortcut("Shift+F11", self.owner.step_out)

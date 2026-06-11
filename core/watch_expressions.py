@@ -94,8 +94,12 @@ def _normalize_address_type(type_name):
     return "", 0
 
 
-def _copy_address_symbol(symbol, name, addr, root=None):
-    return SymbolInfo(
+def _format_inferred_address_name(source_name, addr):
+    return f"{source_name} @ 0x{int(addr):08X}"
+
+
+def _copy_address_symbol(symbol, name, addr, root=None, source_name="", inferred=False):
+    copied = SymbolInfo(
         name=name,
         addr=addr,
         size=int(getattr(symbol, "size", 0) or 0),
@@ -108,27 +112,74 @@ def _copy_address_symbol(symbol, name, addr, root=None):
         source_line=int(getattr(root or symbol, "source_line", 0) or 0),
         auto_refresh=True,
         watch_kind="memory",
+        watch_address_source=str(source_name or ""),
+        watch_address_inferred=bool(inferred),
+    )
+    return copied
+
+
+def _address_candidate_key(candidate):
+    priority, name, symbol, abs_addr, root = candidate
+    size = int(getattr(symbol, "size", 0) or 0)
+    has_members = bool(getattr(symbol, "members", []) or [])
+    return priority, has_members, -size, len(str(name or "")), str(name or "")
+
+
+def _candidate_to_symbol(candidate, addr):
+    _, name, symbol, abs_addr, root = candidate
+    return _copy_address_symbol(
+        symbol,
+        _format_inferred_address_name(name, addr),
+        abs_addr,
+        root,
+        source_name=name,
+        inferred=True,
     )
 
 
-def infer_watch_symbol_at_address(addr, symbol_lookup):
-    lookup = symbol_lookup or {}
-    if not lookup:
-        return None
+class WatchAddressIndex:
+    def __init__(self, entries=None):
+        self._entries = dict(entries or {})
 
-    candidates = []
+    def __len__(self):
+        return len(self._entries)
+
+    def infer(self, addr):
+        try:
+            addr = int(addr)
+        except (TypeError, ValueError):
+            return None
+        candidate = self._entries.get(addr)
+        if candidate is None:
+            return None
+        return _candidate_to_symbol(candidate, addr)
+
+
+def build_watch_address_index(symbol_lookup):
+    lookup = symbol_lookup or {}
+    if isinstance(lookup, WatchAddressIndex):
+        return lookup
+
+    best_by_addr = {}
     seen = set()
 
     def add_candidate(priority, name, symbol, abs_addr, root=None):
         if not name or symbol is None:
             return
-        key = (name, int(abs_addr))
+        try:
+            abs_addr = int(abs_addr)
+        except (TypeError, ValueError):
+            return
+        if abs_addr <= 0:
+            return
+        key = (name, abs_addr)
         if key in seen:
             return
         seen.add(key)
-        size = int(getattr(symbol, "size", 0) or 0)
-        has_members = bool(getattr(symbol, "members", []) or [])
-        candidates.append((priority, has_members, -size, len(name), name, symbol, int(abs_addr), root))
+        candidate = (priority, name, symbol, abs_addr, root)
+        current = best_by_addr.get(abs_addr)
+        if current is None or _address_candidate_key(candidate) < _address_candidate_key(current):
+            best_by_addr[abs_addr] = candidate
 
     def walk_members(root_name, root_symbol, members, base_addr, prefix):
         for member in members or []:
@@ -137,8 +188,7 @@ def infer_watch_symbol_at_address(addr, symbol_lookup):
                 continue
             member_addr = int(base_addr) + int(getattr(member, "offset", 0) or 0)
             full_name = f"{prefix}.{member_name}" if prefix else f"{root_name}.{member_name}"
-            if member_addr == addr:
-                add_candidate(2, full_name, member, member_addr, root_symbol)
+            add_candidate(2, full_name, member, member_addr, root_symbol)
             walk_members(
                 root_name,
                 root_symbol,
@@ -156,16 +206,18 @@ def infer_watch_symbol_at_address(addr, symbol_lookup):
         except (TypeError, ValueError):
             continue
         root_members = getattr(root_symbol, "members", []) or []
-        if root_addr == addr:
-            add_candidate(0, root_name, root_symbol, root_addr, root_symbol)
+        add_candidate(0, root_name, root_symbol, root_addr, root_symbol)
         walk_members(root_name, root_symbol, root_members, root_addr, root_name)
 
-    if not candidates:
+    return WatchAddressIndex(best_by_addr)
+
+
+def infer_watch_symbol_at_address(addr, symbol_lookup):
+    lookup = symbol_lookup or {}
+    if not lookup:
         return None
-    candidates.sort()
-    _, _, _, _, name, symbol, abs_addr, root = candidates[0]
-    inferred = _copy_address_symbol(symbol, f"0x{addr:08X} ({name})", abs_addr, root)
-    return inferred
+    index = build_watch_address_index(lookup)
+    return index.infer(addr)
 
 
 def parse_watch_address_expression(expression, symbol_lookup=None):

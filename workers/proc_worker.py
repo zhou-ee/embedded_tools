@@ -77,6 +77,7 @@ class MonitorProcess(multiprocessing.Process):
         self._gdb_retry_time = 0.0
         self._gdb_last_error = ""
         self._expression_infos = {}
+        self._last_target_halted = None
 
     def _merge_policy_for_freq(self, freq_hz):
         freq = max(1.0, float(freq_hz or 1.0))
@@ -165,6 +166,7 @@ class MonitorProcess(multiprocessing.Process):
         self._suspended_breakpoints.clear()
         self._held_break_addr = None
         self._ignore_break_once.clear()
+        self._last_target_halted = None
 
     def _backend_display_name(self):
         return str(self.backend_config.get("backend", "Unknown") or "Unknown").upper()
@@ -259,6 +261,17 @@ class MonitorProcess(multiprocessing.Process):
 
     def _clear_expression_infos(self):
         self._expression_infos = {}
+
+    def _emit_target_state(self, is_halted=None, force=False):
+        if not self.backend or not self.backend.is_connected():
+            return
+        try:
+            halted = bool(self.backend.is_halted() if is_halted is None else is_halted)
+        except Exception:
+            return
+        if force or self._last_target_halted is None or halted != self._last_target_halted:
+            self._last_target_halted = halted
+            self.result_queue.put(('TARGET_STATE', not halted))
 
     def _ensure_gdb_evaluator(self, force=False):
         if str(self.backend_config.get("backend", "") or "").lower() != "openocd":
@@ -517,6 +530,7 @@ class MonitorProcess(multiprocessing.Process):
                                 self.result_queue.put(
                                     ('STATUS', f"Monitoring ({display_name}): Connected"))
                                 self._apply_enabled_breakpoints()
+                                self._emit_target_state(force=True)
                         except Exception:
                             pass
                     else:
@@ -593,6 +607,7 @@ class MonitorProcess(multiprocessing.Process):
                     if is_halted:
                         self._service_breakpoint_state()
                         is_halted = self.backend.is_halted()
+                    self._emit_target_state(is_halted)
 
                     watch_blocks = self._watch_blocks_for_state(is_halted, watch_interval)
                     for block in watch_blocks:
@@ -656,6 +671,7 @@ class MonitorProcess(multiprocessing.Process):
                         status += f" | target={resolved_target}"
                     self.result_queue.put(('STATUS', status))
                     self._apply_enabled_breakpoints()
+                    self._emit_target_state(force=True)
                 else:
                     self.result_queue.put(('ERROR', self._connect_failed_message()))
             except Exception as e:

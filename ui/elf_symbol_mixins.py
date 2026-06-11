@@ -18,6 +18,8 @@ class ElfSymbolMixin:
             QMessageBox.critical(self, "Error", f"Failed to parse ELF symbols:\n{e}")
             self.current_firmware_path = None
             self.symbol_lookup = {}
+            self._watch_address_index_cache = None
+            self._watch_address_index_signature = None
             self._symbol_filter_cache = []
 
     def apply_elf_symbols(self, elf_path, parser, symbols):
@@ -26,6 +28,8 @@ class ElfSymbolMixin:
         self.elf_parser = parser
         self.all_symbols = list(symbols or [])
         self.symbol_lookup = {s.name: s for s in self.all_symbols}
+        self._watch_address_index_cache = None
+        self._watch_address_index_signature = None
         self._symbol_filter_cache = [
             (str(s.name or "").lower(), s) for s in self.all_symbols
         ]

@@ -27,6 +27,8 @@ class SymbolInfo:
     auto_refresh: bool = False
     watch_kind: str = "memory"
     expression: str = ""
+    watch_address_source: str = ""
+    watch_address_inferred: bool = False
 
     def __repr__(self):
         return f"<Sym: {self.name} ({self.type_name}) @ {hex(self.addr)}>"

@@ -19,6 +19,7 @@ class MonitorEngine(QThread):
     sig_engine_stopped = pyqtSignal()
     sig_breakpoint_hit = pyqtSignal(dict)
     sig_svd_registers = pyqtSignal(object)
+    sig_target_state = pyqtSignal(bool)
     
     # 新增信号：将寄存器和栈信息发回 UI
     sig_regs_and_stack = pyqtSignal(object, bytes)
@@ -66,6 +67,8 @@ class MonitorEngine(QThread):
                         self.sig_breakpoint_hit.emit(payload)
                     elif msg_type == 'SVD_REGISTERS':
                         self.sig_svd_registers.emit(payload)
+                    elif msg_type == 'TARGET_STATE':
+                        self.sig_target_state.emit(bool(payload))
 
                 except Empty:
                     pass

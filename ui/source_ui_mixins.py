@@ -327,11 +327,10 @@ class SourceUiMixin:
         lbl_debug.setObjectName("DebugToolTitle")
         debug_toolbar.addWidget(lbl_debug)
 
-        self.btn_continue = self._make_icon_button("", "Continue (F5)", self.continue_run, icon_kind="continue", accent=True)
+        self.btn_continue = self._make_icon_button("", "Continue (F5)", self.toggle_continue_halt, icon_kind="continue", accent=True)
         debug_toolbar.addWidget(self.btn_continue)
 
-        self.btn_halt = self._make_icon_button("", "Halt Target", self.halt_target, "IconToolButtonWarn", icon_kind="halt", warn=True)
-        debug_toolbar.addWidget(self.btn_halt)
+        self.btn_halt = None
 
         self.btn_step_over = self._make_icon_button("", "Step Over (F10)", self.step_over, icon_kind="step_over")
         debug_toolbar.addWidget(self.btn_step_over)

@@ -260,6 +260,8 @@ class BreakpointManagerMixin:
         self.save_project_settings()
 
     def on_breakpoint_hit(self, payload):
+        if hasattr(self, "_set_target_running_state"):
+            self._set_target_running_state(False)
         addr = int(payload.get("addr", 0)) & ~1
         hit_count = int(payload.get("hit_count", 0))
         for row in range(self.tbl_breakpoints.rowCount()):
