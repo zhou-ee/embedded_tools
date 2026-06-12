@@ -29,6 +29,8 @@ class CCppHighlighter(QSyntaxHighlighter):
         super().__init__(document)
         self.semantic_tokens = {}
         self.semantic_token_formats = {}
+        self.lexical_formats = {}
+        self._semantic_ready = False
         self.refresh_theme()
 
     def _is_dark_mode(self):
@@ -94,9 +96,20 @@ class CCppHighlighter(QSyntaxHighlighter):
             "string": self._make_format(colors["string"]),
             "number": self._make_format(colors["number"]),
         }
+        self.lexical_formats = {
+            "keyword": self._make_format(colors["keyword"], bold=True),
+            "type": self._make_format(colors["type"]),
+            "preprocessor": self._make_format(colors["preprocessor"]),
+            "comment": self._make_format(colors["comment"], italic=True),
+            "string": self._make_format(colors["string"]),
+        }
         self.rehighlight()
 
     def highlightBlock(self, text):
+        if not self._semantic_ready:
+            return
+        self._apply_keyword_and_type_words(text)
+        self._apply_lexical_gaps(text)
         self._apply_semantic_tokens(text)
 
     def set_semantic_tokens(self, tokens):
@@ -116,11 +129,126 @@ class CCppHighlighter(QSyntaxHighlighter):
                 "type": str(token.get("type", "")),
             })
         self.semantic_tokens = by_line
+        self._semantic_ready = True
         self.rehighlight()
 
     def clear_semantic_tokens(self):
         self.semantic_tokens = {}
+        self._semantic_ready = False
         self.rehighlight()
+
+    def _apply_preprocessor_line(self, text):
+        stripped = text.lstrip()
+        if not stripped.startswith("#"):
+            return
+        offset = len(text) - len(stripped)
+        end = offset + 1
+        while end < len(text) and (text[end].isalpha() or text[end] == "_"):
+            end += 1
+        self.setFormat(offset, max(1, end - offset), self.lexical_formats["preprocessor"])
+
+        directive = text[offset + 1:end].strip()
+        if directive != "include":
+            return
+        header_start = text.find("<", end)
+        if header_start < 0:
+            return
+        header_end = text.find(">", header_start + 1)
+        if header_end > header_start:
+            self.setFormat(header_start, header_end - header_start + 1, self.lexical_formats["string"])
+
+    def _apply_keyword_and_type_words(self, text):
+        keyword_words = {
+            "if", "else", "for", "while", "do", "switch", "case", "default",
+            "break", "continue", "return", "goto", "namespace", "using",
+            "template", "typename", "new", "delete", "sizeof", "typedef",
+            "virtual", "override", "inline", "extern", "volatile", "const",
+            "static", "mutable", "public", "private", "protected", "class",
+            "struct", "enum", "union", "operator", "friend", "try", "catch",
+            "throw", "constexpr", "consteval", "constinit", "noexcept",
+            "auto",
+        }
+        type_words = {
+            "void", "bool", "char", "wchar_t", "char8_t", "char16_t", "char32_t",
+            "short", "int", "long", "float", "double", "signed", "unsigned",
+            "size_t", "ssize_t", "ptrdiff_t",
+            "int8_t", "int16_t", "int32_t", "int64_t",
+            "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+            "int_least8_t", "int_least16_t", "int_least32_t", "int_least64_t",
+            "uint_least8_t", "uint_least16_t", "uint_least32_t", "uint_least64_t",
+            "int_fast8_t", "int_fast16_t", "int_fast32_t", "int_fast64_t",
+            "uint_fast8_t", "uint_fast16_t", "uint_fast32_t", "uint_fast64_t",
+            "intmax_t", "uintmax_t",
+        }
+        keyword_fmt = self.lexical_formats.get("keyword")
+        type_fmt = self.lexical_formats.get("type")
+        if keyword_fmt is None and type_fmt is None:
+            return
+
+        text_len = len(text)
+        index = 0
+        while index < text_len:
+            char = text[index]
+            if not (char.isalpha() or char == "_"):
+                index += 1
+                continue
+            start = index
+            index += 1
+            while index < text_len and (text[index].isalnum() or text[index] == "_"):
+                index += 1
+            word = text[start:index]
+            if word in keyword_words and keyword_fmt is not None:
+                self.setFormat(start, len(word), keyword_fmt)
+            elif word in type_words and type_fmt is not None:
+                self.setFormat(start, len(word), type_fmt)
+
+    def _apply_lexical_gaps(self, text):
+        self.setCurrentBlockState(0)
+        self._apply_preprocessor_line(text)
+
+        i = 0
+        if self.previousBlockState() == 1:
+            end = text.find("*/")
+            if end < 0:
+                self.setFormat(0, len(text), self.lexical_formats["comment"])
+                self.setCurrentBlockState(1)
+                return
+            self.setFormat(0, end + 2, self.lexical_formats["comment"])
+            i = end + 2
+
+        text_len = len(text)
+        while i < text_len:
+            if text.startswith("//", i):
+                self.setFormat(i, text_len - i, self.lexical_formats["comment"])
+                break
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                if end < 0:
+                    self.setFormat(i, text_len - i, self.lexical_formats["comment"])
+                    self.setCurrentBlockState(1)
+                    break
+                self.setFormat(i, end + 2 - i, self.lexical_formats["comment"])
+                i = end + 2
+                continue
+            char = text[i]
+            if char in {'"', "'"}:
+                quote = char
+                end = i + 1
+                escaped = False
+                while end < text_len:
+                    current = text[end]
+                    if escaped:
+                        escaped = False
+                    elif current == "\\":
+                        escaped = True
+                    elif current == quote:
+                        end += 1
+                        break
+                    end += 1
+                self.setFormat(i, end - i, self.lexical_formats["string"])
+                i = end
+                continue
+            i += 1
 
     def _apply_semantic_tokens(self, text):
         if not self.semantic_tokens:

@@ -33,9 +33,9 @@ class EditorSemanticDiagnosticsTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(sys.argv)
 
-    def test_cpp_highlighter_is_semantic_only(self):
+    def test_cpp_highlighter_waits_for_lsp_then_fills_basic_syntax(self):
         editor = CodeEditor()
-        editor.setPlainText("int main(void) { return 0; }\n")
+        editor.setPlainText('int main(void) { return 0; }\n#include "main.h"\nwhile (1) {}\nif (1) {}\n')
         highlighter = CCppHighlighter(editor.document())
         highlighter.rehighlight()
         self.app.processEvents()
@@ -47,8 +47,28 @@ class EditorSemanticDiagnosticsTest(unittest.TestCase):
             {"line": 0, "start": 4, "length": 4, "type": "function"}
         ])
         self.app.processEvents()
-        formats = block.layout().formats()
-        self.assertTrue(any(item.start == 4 and item.length == 4 for item in formats))
+        line0_formats = block.layout().formats()
+        line0_ranges = {(item.start, item.length) for item in line0_formats}
+        self.assertIn((0, 3), line0_ranges)   # int
+        self.assertIn((4, 4), line0_ranges)   # main from clangd
+        self.assertIn((9, 4), line0_ranges)   # void
+        self.assertIn((17, 6), line0_ranges)  # return
+
+        include_formats = editor.document().findBlockByLineNumber(1).layout().formats()
+        include_ranges = {(item.start, item.length) for item in include_formats}
+        self.assertIn((0, 8), include_ranges)
+        self.assertTrue(any(item.start == 9 for item in include_formats))
+
+        while_ranges = {
+            (item.start, item.length)
+            for item in editor.document().findBlockByLineNumber(2).layout().formats()
+        }
+        self.assertIn((0, 5), while_ranges)
+        if_ranges = {
+            (item.start, item.length)
+            for item in editor.document().findBlockByLineNumber(3).layout().formats()
+        }
+        self.assertIn((0, 2), if_ranges)
 
     def test_zero_width_diagnostic_expands_to_visible_token(self):
         editor = CodeEditor()
