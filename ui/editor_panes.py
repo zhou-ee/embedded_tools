@@ -189,7 +189,9 @@ class EditorPaneMixin:
         if hasattr(self, "unregister_clangd_editor"):
             self.unregister_clangd_editor(editor)
         if editor in self.tab_files:
-            del self.tab_files[editor]
+            path = self.tab_files.pop(editor)
+            if hasattr(self, "_unwatch_editor_file"):
+                self._unwatch_editor_file(path)
         if self.last_active_editor is editor:
             self.last_active_editor = None
         editor.setParent(None)

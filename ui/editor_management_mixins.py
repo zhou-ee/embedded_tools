@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
     QFileDialog, QMessageBox, QApplication, QPlainTextEdit, QMenu, QInputDialog
 )
 from PyQt6.QtGui import QTextCursor
-from PyQt6.QtCore import QItemSelectionModel, QMimeData, QModelIndex, Qt, QUrl, QTimer
+from PyQt6.QtCore import QItemSelectionModel, QMimeData, QModelIndex, Qt, QUrl, QTimer, QSignalBlocker
 
 from ui.code_editor import CCppHighlighter, CMakeHighlighter, CodeEditor
 
@@ -1003,12 +1003,152 @@ class EditorManagementMixin:
                 mapped = os.path.join(new_path, os.path.relpath(norm_path, old_path))
             else:
                 continue
+            self._unwatch_editor_file(path, exclude_editor=editor)
             if hasattr(self, "unregister_clangd_editor"):
                 self.unregister_clangd_editor(editor)
             self.tab_files[editor] = self._norm_project_path(mapped)
+            self._watch_editor_file(self.tab_files[editor])
             if hasattr(self, "register_clangd_editor"):
                 self.register_clangd_editor(editor, self.tab_files[editor])
         self.refresh_all_editor_tab_titles()
+
+    def _editor_watch_key(self, path):
+        if not path:
+            return ""
+        try:
+            return os.path.normcase(os.path.abspath(os.path.normpath(str(path))))
+        except Exception:
+            return os.path.normcase(os.path.normpath(str(path)))
+
+    def _watch_editor_file(self, path):
+        watcher = getattr(self, "editor_file_watcher", None)
+        if watcher is None or not path or not os.path.exists(path):
+            return
+        watched = {self._editor_watch_key(item) for item in watcher.files()}
+        key = self._editor_watch_key(path)
+        if key not in watched:
+            try:
+                watcher.addPath(path)
+            except Exception:
+                pass
+
+    def _unwatch_editor_file(self, path, exclude_editor=None):
+        watcher = getattr(self, "editor_file_watcher", None)
+        if watcher is None or not path:
+            return
+        key = self._editor_watch_key(path)
+        still_open = any(
+            self._editor_watch_key(other_path) == key
+            for other_editor, other_path in getattr(self, "tab_files", {}).items()
+            if other_editor is not exclude_editor and other_path
+        )
+        if still_open:
+            return
+        for watched_path in list(watcher.files()):
+            if self._editor_watch_key(watched_path) == key:
+                try:
+                    watcher.removePath(watched_path)
+                except Exception:
+                    pass
+        timers = getattr(self, "_editor_reload_timers", None)
+        if isinstance(timers, dict):
+            timer = timers.pop(key, None)
+            if timer:
+                timer.stop()
+                timer.deleteLater()
+        getattr(self, "_editor_external_change_prompted", set()).discard(key)
+
+    def _editor_for_disk_path(self, path):
+        target_key = self._editor_watch_key(path)
+        for editor, editor_path in list(getattr(self, "tab_files", {}).items()):
+            if self._editor_watch_key(editor_path) == target_key:
+                return editor
+        return None
+
+    def on_watched_editor_file_changed(self, path):
+        key = self._editor_watch_key(path)
+        if not key:
+            return
+        if key in getattr(self, "_editor_internal_save_paths", set()):
+            self._editor_internal_save_paths.discard(key)
+            self._watch_editor_file(path)
+            editor = self._editor_for_disk_path(path)
+            if editor is None:
+                return
+            try:
+                if os.path.exists(path) and self._read_editor_disk_text(path) == editor.toPlainText():
+                    return
+            except Exception:
+                return
+        timers = getattr(self, "_editor_reload_timers", None)
+        if timers is None:
+            self._editor_reload_timers = {}
+            timers = self._editor_reload_timers
+        timer = timers.get(key)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda p=path: self._handle_editor_file_changed(p))
+            timers[key] = timer
+        timer.start(180)
+
+    def _handle_editor_file_changed(self, path):
+        key = self._editor_watch_key(path)
+        timer = getattr(self, "_editor_reload_timers", {}).pop(key, None)
+        if timer:
+            timer.deleteLater()
+        self._watch_editor_file(path)
+        editor = self._editor_for_disk_path(path)
+        if editor is None:
+            return
+        if not os.path.exists(path):
+            self.statusBar().showMessage(f"File removed on disk: {os.path.basename(path)}", 3200)
+            return
+        try:
+            disk_text = self._read_editor_disk_text(path)
+        except Exception:
+            return
+        if disk_text == editor.toPlainText():
+            editor.document().setModified(False)
+            self.refresh_all_editor_tab_titles()
+            return
+        if editor.document().isModified():
+            if key not in getattr(self, "_editor_external_change_prompted", set()):
+                self._editor_external_change_prompted.add(key)
+                self.statusBar().showMessage(
+                    f"{os.path.basename(path)} changed on disk; save or reload manually to resolve.",
+                    5000,
+                )
+            return
+        self._reload_editor_from_text(editor, path, disk_text)
+
+    def _reload_editor_from_text(self, editor, path, text):
+        cursor = editor.textCursor()
+        position = min(cursor.position(), len(text))
+        anchor = min(cursor.anchor(), len(text))
+        scrollbar = editor.verticalScrollBar()
+        scroll_value = scrollbar.value() if scrollbar is not None else 0
+        blocker = QSignalBlocker(editor.document())
+        try:
+            editor.setPlainText(text)
+            editor.document().setModified(False)
+        finally:
+            del blocker
+        new_cursor = editor.textCursor()
+        new_cursor.setPosition(anchor)
+        new_cursor.setPosition(position, QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(new_cursor)
+        if scrollbar is not None:
+            scrollbar.setValue(min(scroll_value, scrollbar.maximum()))
+        if hasattr(self, "unregister_clangd_editor"):
+            self.unregister_clangd_editor(editor)
+        if hasattr(self, "register_clangd_editor"):
+            self.register_clangd_editor(editor, path)
+        self.refresh_all_editor_tab_titles()
+        self.refresh_editor_breakpoint_markers(editor)
+        self.refresh_editor_execution_marker(editor)
+        getattr(self, "_editor_external_change_prompted", set()).discard(self._editor_watch_key(path))
+        self.statusBar().showMessage(f"Reloaded {os.path.basename(path)} from disk.", 2400)
 
     def _editor_file_key(self, path):
         if not path:
@@ -1084,6 +1224,7 @@ class EditorManagementMixin:
         editor.sig_zoom_requested.connect(self.zoom_editors)
 
         self.tab_files[editor] = path
+        self._watch_editor_file(path)
         if hasattr(self, "register_clangd_editor"):
             self.register_clangd_editor(editor, path)
         self.add_editor_tab(editor, self.editor_tab_title(editor), tooltip=path)
@@ -1194,7 +1335,8 @@ class EditorManagementMixin:
         if hasattr(self, "unregister_clangd_editor"):
             self.unregister_clangd_editor(editor)
         if editor in self.tab_files:
-            del self.tab_files[editor]
+            path = self.tab_files.pop(editor)
+            self._unwatch_editor_file(path)
         if self.last_active_editor is editor:
             self.last_active_editor = None
         pane.removeTab(index)
@@ -1220,10 +1362,15 @@ class EditorManagementMixin:
             if hasattr(self, "format_editor_before_save"):
                 self.format_editor_before_save(editor)
             content = editor.toPlainText()
+            key = self._editor_watch_key(path)
+            getattr(self, "_editor_internal_save_paths", set()).add(key)
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(content)
+            self._watch_editor_file(path)
+            QTimer.singleShot(1500, lambda key=key: getattr(self, "_editor_internal_save_paths", set()).discard(key))
 
             editor.document().setModified(False)
+            getattr(self, "_editor_external_change_prompted", set()).discard(key)
             if hasattr(self, "notify_clangd_editor_saved"):
                 self.notify_clangd_editor_saved(editor)
             pane = self.find_editor_pane(editor)

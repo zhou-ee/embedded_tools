@@ -788,11 +788,13 @@ imported by:
  &#8226;   <a href="#PyQt6.QtOpenGL">PyQt6.QtOpenGL</a>
  &#8226;   <a href="#PyQt6.QtOpenGLWidgets">PyQt6.QtOpenGLWidgets</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
+ &#8226;   <a href="#core.editor_preferences">core.editor_preferences</a>
  &#8226;   <a href="#main.py">main.py</a>
  &#8226;   <a href="#qtpy">qtpy</a>
  &#8226;   <a href="#qtpy.QtCore">qtpy.QtCore</a>
  &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
+ &#8226;   <a href="#ui.clangd_mixins">ui.clangd_mixins</a>
  &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
  &#8226;   <a href="#ui.components">ui.components</a>
  &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
@@ -803,7 +805,6 @@ imported by:
  &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
  &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
  &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
  &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
  &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
  &#8226;   <a href="#ui.scope_window">ui.scope_window</a>
@@ -849,25 +850,18 @@ imported by:
  &#8226;   <a href="#qtpy.QtCore">qtpy.QtCore</a>
  &#8226;   <a href="#qtpy.QtGui">qtpy.QtGui</a>
  &#8226;   <a href="#qtpy.QtWidgets">qtpy.QtWidgets</a>
- &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
+ &#8226;   <a href="#ui.clangd_mixins">ui.clangd_mixins</a>
  &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
+ &#8226;   <a href="#ui.code_quality_mixins">ui.code_quality_mixins</a>
  &#8226;   <a href="#ui.debug_panes">ui.debug_panes</a>
  &#8226;   <a href="#ui.docking">ui.docking</a>
  &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
  &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
  &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
  &#8226;   <a href="#ui.scope_window">ui.scope_window</a>
  &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
  &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
  &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
  &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
  &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
  &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
@@ -953,6 +947,7 @@ imported by:
  &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
  &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
  &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
+ &#8226;   <a href="#ui.code_quality_mixins">ui.code_quality_mixins</a>
  &#8226;   <a href="#ui.components">ui.components</a>
  &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
  &#8226;   <a href="#ui.debug_panes">ui.debug_panes</a>
@@ -962,6 +957,7 @@ imported by:
  &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
  &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
  &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
+ &#8226;   <a href="#ui.preferences_dialog">ui.preferences_dialog</a>
  &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
  &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
  &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
@@ -2262,6 +2258,7 @@ imports:
   <div class="import">
 imported by:
     <a href="#core.conditions">core.conditions</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
  &#8226;   <a href="#inspect">inspect</a>
  &#8226;   <a href="#lark.load_grammar">lark.load_grammar</a>
 
@@ -5056,13 +5053,19 @@ imported by:
 imported by:
     <a href="#core.backend">core.backend</a>
  &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
+ &#8226;   <a href="#core.clang_tools">core.clang_tools</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
  &#8226;   <a href="#core.conditions">core.conditions</a>
  &#8226;   <a href="#core.decoder">core.decoder</a>
  &#8226;   <a href="#core.demangler">core.demangler</a>
+ &#8226;   <a href="#core.editor_preferences">core.editor_preferences</a>
  &#8226;   <a href="#core.elf">core.elf</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
+ &#8226;   <a href="#core.process_utils">core.process_utils</a>
  &#8226;   <a href="#core.runtime_paths">core.runtime_paths</a>
  &#8226;   <a href="#core.svd">core.svd</a>
  &#8226;   <a href="#core.types">core.types</a>
+ &#8226;   <a href="#core.watch_expressions">core.watch_expressions</a>
 
   </div>
 
@@ -5074,6 +5077,7 @@ imported by:
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
     <a href="#core">core</a>
+ &#8226;   <a href="#core.process_utils">core.process_utils</a>
  &#8226;   <a href="#logging">logging</a>
  &#8226;   <a href="#os">os</a>
  &#8226;   <a href="#pyocd.core.exceptions">pyocd.core.exceptions</a>
@@ -5104,19 +5108,56 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="core.clang_tools"></a>
+  <a target="code" href="///E:/software_dev/antigravity/embedded_tool/core/clang_tools.py" type="text/plain"><tt>core.clang_tools</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#core">core</a>
+ &#8226;   <a href="#core.process_utils">core.process_utils</a>
+ &#8226;   <a href="#core.runtime_paths">core.runtime_paths</a>
+ &#8226;   <a href="#os">os</a>
+ &#8226;   <a href="#shutil">shutil</a>
+ &#8226;   <a href="#subprocess">subprocess</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#ui.code_quality_mixins">ui.code_quality_mixins</a>
+ &#8226;   <a href="#ui.preferences_dialog">ui.preferences_dialog</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="core.clangd_client"></a>
+  <a target="code" href="///E:/software_dev/antigravity/embedded_tool/core/clangd_client.py" type="text/plain"><tt>core.clangd_client</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
+ &#8226;   <a href="#core">core</a>
+ &#8226;   <a href="#core.process_utils">core.process_utils</a>
+ &#8226;   <a href="#core.runtime_paths">core.runtime_paths</a>
+ &#8226;   <a href="#json">json</a>
+ &#8226;   <a href="#os">os</a>
+ &#8226;   <a href="#pathlib">pathlib</a>
+ &#8226;   <a href="#shutil">shutil</a>
+ &#8226;   <a href="#subprocess">subprocess</a>
+ &#8226;   <a href="#threading">threading</a>
+ &#8226;   <a href="#urllib.parse">urllib.parse</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#ui.clangd_mixins">ui.clangd_mixins</a>
+ &#8226;   <a href="#ui.code_quality_mixins">ui.code_quality_mixins</a>
 
   </div>
 
@@ -5152,6 +5193,7 @@ imports:
   <div class="import">
 imported by:
     <a href="#ui.watch_tree">ui.watch_tree</a>
+ &#8226;   <a href="#workers.proc_worker">workers.proc_worker</a>
 
   </div>
 
@@ -5163,6 +5205,7 @@ imported by:
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
     <a href="#core">core</a>
+ &#8226;   <a href="#core.process_utils">core.process_utils</a>
  &#8226;   <a href="#os">os</a>
  &#8226;   <a href="#shutil">shutil</a>
  &#8226;   <a href="#subprocess">subprocess</a>
@@ -5171,6 +5214,26 @@ imports:
   <div class="import">
 imported by:
     <a href="#core.elf">core.elf</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="core.editor_preferences"></a>
+  <a target="code" href="///E:/software_dev/antigravity/embedded_tool/core/editor_preferences.py" type="text/plain"><tt>core.editor_preferences</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
+ &#8226;   <a href="#core">core</a>
+ &#8226;   <a href="#dataclasses">dataclasses</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#ui.code_quality_mixins">ui.code_quality_mixins</a>
+ &#8226;   <a href="#ui.preferences_dialog">ui.preferences_dialog</a>
+ &#8226;   <a href="#ui.window">ui.window</a>
 
   </div>
 
@@ -5193,20 +5256,59 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
  &#8226;   <a href="#workers.proc_worker">workers.proc_worker</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="core.gdb_evaluator"></a>
+  <a target="code" href="///E:/software_dev/antigravity/embedded_tool/core/gdb_evaluator.py" type="text/plain"><tt>core.gdb_evaluator</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#ast">ast</a>
+ &#8226;   <a href="#core">core</a>
+ &#8226;   <a href="#core.process_utils">core.process_utils</a>
+ &#8226;   <a href="#core.runtime_paths">core.runtime_paths</a>
+ &#8226;   <a href="#os">os</a>
+ &#8226;   <a href="#queue">queue</a>
+ &#8226;   <a href="#re">re</a>
+ &#8226;   <a href="#shutil">shutil</a>
+ &#8226;   <a href="#subprocess">subprocess</a>
+ &#8226;   <a href="#threading">threading</a>
+ &#8226;   <a href="#time">time</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#workers.proc_worker">workers.proc_worker</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="core.process_utils"></a>
+  <a target="code" href="///E:/software_dev/antigravity/embedded_tool/core/process_utils.py" type="text/plain"><tt>core.process_utils</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#core">core</a>
+ &#8226;   <a href="#os">os</a>
+ &#8226;   <a href="#subprocess">subprocess</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#core.backend">core.backend</a>
+ &#8226;   <a href="#core.clang_tools">core.clang_tools</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
+ &#8226;   <a href="#core.demangler">core.demangler</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
+ &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
+ &#8226;   <a href="#workers.builder">workers.builder</a>
+ &#8226;   <a href="#workers.flasher">workers.flasher</a>
 
   </div>
 
@@ -5226,7 +5328,10 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
+    <a href="#core.clang_tools">core.clang_tools</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
+ &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
  &#8226;   <a href="#ui.window">ui.window</a>
  &#8226;   <a href="#workers.builder">workers.builder</a>
 
@@ -5251,19 +5356,7 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
 
   </div>
 
@@ -5282,21 +5375,30 @@ imports:
   <div class="import">
 imported by:
     <a href="#core.elf">core.elf</a>
+ &#8226;   <a href="#core.watch_expressions">core.watch_expressions</a>
  &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
  &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
  &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#ui.window">ui.window</a>
  &#8226;   <a href="#workers.proc_worker">workers.proc_worker</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="core.watch_expressions"></a>
+  <a target="code" href="///E:/software_dev/antigravity/embedded_tool/core/watch_expressions.py" type="text/plain"><tt>core.watch_expressions</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#core">core</a>
+ &#8226;   <a href="#core.types">core.types</a>
+ &#8226;   <a href="#re">re</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
+ &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
 
   </div>
 
@@ -5568,7 +5670,8 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#core.svd">core.svd</a>
+    <a href="#core.editor_preferences">core.editor_preferences</a>
+ &#8226;   <a href="#core.svd">core.svd</a>
  &#8226;   <a href="#core.types">core.types</a>
  &#8226;   <a href="#lark.utils">lark.utils</a>
  &#8226;   <a href="#pprint">pprint</a>
@@ -10177,19 +10280,8 @@ imports:
 imported by:
     <a href="#pdb">pdb</a>
  &#8226;   <a href="#pyi_rth_usb.py">pyi_rth_usb.py</a>
- &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
  &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
  &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
  &#8226;   <a href="#usb">usb</a>
  &#8226;   <a href="#webbrowser">webbrowser</a>
 
@@ -10334,6 +10426,7 @@ imported by:
  &#8226;   <a href="#html.parser">html.parser</a>
  &#8226;   <a href="#http.server">http.server</a>
  &#8226;   <a href="#prettytable.prettytable">prettytable.prettytable</a>
+ &#8226;   <a href="#ui.code_quality_mixins">ui.code_quality_mixins</a>
  &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
  &#8226;   <a href="#workers.builder">workers.builder</a>
  &#8226;   <a href="#workers.flasher">workers.flasher</a>
@@ -11900,6 +11993,7 @@ imports:
   <div class="import">
 imported by:
     <a href="#cmsis_pack_manager">cmsis_pack_manager</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
  &#8226;   <a href="#importlib_metadata">importlib_metadata</a>
  &#8226;   <a href="#json.decoder">json.decoder</a>
  &#8226;   <a href="#json.encoder">json.encoder</a>
@@ -11912,19 +12006,9 @@ imported by:
  &#8226;   <a href="#pyocd.subcommands.json_cmd">pyocd.subcommands.json_cmd</a>
  &#8226;   <a href="#pyocd.tools.gdb_server">pyocd.tools.gdb_server</a>
  &#8226;   <a href="#qtawesome.iconic_font">qtawesome.iconic_font</a>
- &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
+ &#8226;   <a href="#ui.clangd_mixins">ui.clangd_mixins</a>
  &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
  &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
  &#8226;   <a href="#workers.flasher">workers.flasher</a>
 
   </div>
@@ -13196,18 +13280,8 @@ imported by:
  &#8226;   <a href="#multiprocessing.synchronize">multiprocessing.synchronize</a>
  &#8226;   <a href="#multiprocessing.util">multiprocessing.util</a>
  &#8226;   <a href="#pyi_rth_multiprocessing.py">pyi_rth_multiprocessing.py</a>
- &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
  &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
  &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
  &#8226;   <a href="#ui.window">ui.window</a>
  &#8226;   <a href="#workers.monitor">workers.monitor</a>
  &#8226;   <a href="#workers.proc_worker">workers.proc_worker</a>
@@ -14408,8 +14482,12 @@ imported by:
  &#8226;   <a href="#concurrent.futures.thread">concurrent.futures.thread</a>
  &#8226;   <a href="#configparser">configparser</a>
  &#8226;   <a href="#core.backend">core.backend</a>
+ &#8226;   <a href="#core.clang_tools">core.clang_tools</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
  &#8226;   <a href="#core.demangler">core.demangler</a>
  &#8226;   <a href="#core.elf">core.elf</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
+ &#8226;   <a href="#core.process_utils">core.process_utils</a>
  &#8226;   <a href="#core.runtime_paths">core.runtime_paths</a>
  &#8226;   <a href="#core.svd">core.svd</a>
  &#8226;   <a href="#ctypes">ctypes</a>
@@ -14532,19 +14610,17 @@ imported by:
  &#8226;   <a href="#tarfile">tarfile</a>
  &#8226;   <a href="#tempfile">tempfile</a>
  &#8226;   <a href="#threading">threading</a>
- &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
  &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
+ &#8226;   <a href="#ui.clangd_mixins">ui.clangd_mixins</a>
+ &#8226;   <a href="#ui.code_quality_mixins">ui.code_quality_mixins</a>
  &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
  &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
  &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
  &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
  &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
  &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
  &#8226;   <a href="#ui.scope_window">ui.scope_window</a>
  &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
  &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
  &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
  &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
@@ -14672,6 +14748,7 @@ imports:
   <div class="import">
 imported by:
     <a href="#capstone">capstone</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
  &#8226;   <a href="#core.runtime_paths">core.runtime_paths</a>
  &#8226;   <a href="#importlib._common">importlib._common</a>
  &#8226;   <a href="#importlib.metadata">importlib.metadata</a>
@@ -25316,6 +25393,7 @@ imports:
 imported by:
     <a href="#concurrent.futures.process">concurrent.futures.process</a>
  &#8226;   <a href="#concurrent.futures.thread">concurrent.futures.thread</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
  &#8226;   <a href="#logging.handlers">logging.handlers</a>
  &#8226;   <a href="#multiprocessing.dummy">multiprocessing.dummy</a>
  &#8226;   <a href="#multiprocessing.dummy.connection">multiprocessing.dummy.connection</a>
@@ -25326,19 +25404,8 @@ imported by:
  &#8226;   <a href="#pyocd.probe.pydapaccess.interface.hidapi_backend">pyocd.probe.pydapaccess.interface.hidapi_backend</a>
  &#8226;   <a href="#pyocd.probe.pydapaccess.interface.pyusb_backend">pyocd.probe.pydapaccess.interface.pyusb_backend</a>
  &#8226;   <a href="#pyocd.probe.pydapaccess.interface.pyusb_v2_backend">pyocd.probe.pydapaccess.interface.pyusb_v2_backend</a>
- &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
  &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
  &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
  &#8226;   <a href="#workers.monitor">workers.monitor</a>
  &#8226;   <a href="#workers.proc_worker">workers.proc_worker</a>
 
@@ -25430,7 +25497,9 @@ imported by:
  &#8226;   <a href="#colorama.ansitowin32">colorama.ansitowin32</a>
  &#8226;   <a href="#configparser">configparser</a>
  &#8226;   <a href="#core.backend">core.backend</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
  &#8226;   <a href="#core.svd">core.svd</a>
+ &#8226;   <a href="#core.watch_expressions">core.watch_expressions</a>
  &#8226;   <a href="#csv">csv</a>
  &#8226;   <a href="#ctypes._aix">ctypes._aix</a>
  &#8226;   <a href="#ctypes.macholib.dylib">ctypes.macholib.dylib</a>
@@ -25512,20 +25581,11 @@ imported by:
  &#8226;   <a href="#tokenize">tokenize</a>
  &#8226;   <a href="#typing">typing</a>
  &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
+ &#8226;   <a href="#ui.clangd_mixins">ui.clangd_mixins</a>
  &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
  &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
  &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
  &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#ui.window">ui.window</a>
  &#8226;   <a href="#urllib.parse">urllib.parse</a>
  &#8226;   <a href="#urllib.request">urllib.request</a>
  &#8226;   <a href="#usb">usb</a>
@@ -25758,7 +25818,10 @@ imported by:
     <a href="#argparse">argparse</a>
  &#8226;   <a href="#cmsis_pack_manager">cmsis_pack_manager</a>
  &#8226;   <a href="#core.backend">core.backend</a>
+ &#8226;   <a href="#core.clang_tools">core.clang_tools</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
  &#8226;   <a href="#core.demangler">core.demangler</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
  &#8226;   <a href="#core.runtime_paths">core.runtime_paths</a>
  &#8226;   <a href="#ctypes.util">ctypes.util</a>
  &#8226;   <a href="#http.server">http.server</a>
@@ -25770,20 +25833,9 @@ imported by:
  &#8226;   <a href="#qtawesome.iconic_font">qtawesome.iconic_font</a>
  &#8226;   <a href="#tarfile">tarfile</a>
  &#8226;   <a href="#tempfile">tempfile</a>
- &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
  &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
  &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
  &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.window">ui.window</a>
  &#8226;   <a href="#webbrowser">webbrowser</a>
  &#8226;   <a href="#workers.builder">workers.builder</a>
  &#8226;   <a href="#workers.flasher">workers.flasher</a>
@@ -26408,7 +26460,11 @@ imported by:
  &#8226;   <a href="#asyncio.unix_events">asyncio.unix_events</a>
  &#8226;   <a href="#asyncio.windows_utils">asyncio.windows_utils</a>
  &#8226;   <a href="#core.backend">core.backend</a>
+ &#8226;   <a href="#core.clang_tools">core.clang_tools</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
  &#8226;   <a href="#core.demangler">core.demangler</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
+ &#8226;   <a href="#core.process_utils">core.process_utils</a>
  &#8226;   <a href="#ctypes._aix">ctypes._aix</a>
  &#8226;   <a href="#ctypes.util">ctypes.util</a>
  &#8226;   <a href="#http.server">http.server</a>
@@ -26601,19 +26657,7 @@ imported by:
  &#8226;   <a href="#types">types</a>
  &#8226;   <a href="#typing">typing</a>
  &#8226;   <a href="#typing_extensions">typing_extensions</a>
- &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
  &#8226;   <a href="#ui.scope_window">ui.scope_window</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
  &#8226;   <a href="#ui.window">ui.window</a>
  &#8226;   <a href="#urllib.parse">urllib.parse</a>
  &#8226;   <a href="#urllib.request">urllib.request</a>
@@ -26741,6 +26785,7 @@ imported by:
  &#8226;   <a href="#pylink.library">pylink.library</a>
  &#8226;   <a href="#pyocd.target.family.target_nRF54L">pyocd.target.family.target_nRF54L</a>
  &#8226;   <a href="#pyocd.target.family.target_nRF91">pyocd.target.family.target_nRF91</a>
+ &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
  &#8226;   <a href="#urllib.request">urllib.request</a>
  &#8226;   <a href="#urllib.response">urllib.response</a>
  &#8226;   <a href="#webbrowser">webbrowser</a>
@@ -26831,6 +26876,8 @@ imported by:
  &#8226;   <a href="#concurrent.futures._base">concurrent.futures._base</a>
  &#8226;   <a href="#concurrent.futures.process">concurrent.futures.process</a>
  &#8226;   <a href="#concurrent.futures.thread">concurrent.futures.thread</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
  &#8226;   <a href="#http.cookiejar">http.cookiejar</a>
  &#8226;   <a href="#logging">logging</a>
  &#8226;   <a href="#logging.config">logging.config</a>
@@ -26896,6 +26943,7 @@ imported by:
  &#8226;   <a href="#cmsis_pack_manager">cmsis_pack_manager</a>
  &#8226;   <a href="#concurrent.futures._base">concurrent.futures._base</a>
  &#8226;   <a href="#core.backend">core.backend</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
  &#8226;   <a href="#datetime">datetime</a>
  &#8226;   <a href="#email._parseaddr">email._parseaddr</a>
  &#8226;   <a href="#email.generator">email.generator</a>
@@ -27403,7 +27451,9 @@ imported by:
 imported by:
     <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
  &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
+ &#8226;   <a href="#ui.clangd_mixins">ui.clangd_mixins</a>
  &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
+ &#8226;   <a href="#ui.code_quality_mixins">ui.code_quality_mixins</a>
  &#8226;   <a href="#ui.components">ui.components</a>
  &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
  &#8226;   <a href="#ui.debug_panes">ui.debug_panes</a>
@@ -27413,6 +27463,7 @@ imported by:
  &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
  &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
  &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
+ &#8226;   <a href="#ui.preferences_dialog">ui.preferences_dialog</a>
  &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
  &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
  &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
@@ -27444,35 +27495,10 @@ imported by:
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
- &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
- &#8226;   <a href="#core.svd">core.svd</a>
  &#8226;   <a href="#core.types">core.types</a>
- &#8226;   <a href="#glob">glob</a>
- &#8226;   <a href="#json">json</a>
- &#8226;   <a href="#multiprocessing">multiprocessing</a>
- &#8226;   <a href="#os">os</a>
- &#8226;   <a href="#queue">queue</a>
  &#8226;   <a href="#re">re</a>
- &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#ui">ui</a>
- &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
@@ -27488,41 +27514,38 @@ imported by:
   <a target="code" href="///E:/software_dev/antigravity/embedded_tool/ui/build_flash_mixins.py" type="text/plain"><tt>ui.build_flash_mixins</tt></a>
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
-    <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
- &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
- &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
- &#8226;   <a href="#core.svd">core.svd</a>
- &#8226;   <a href="#core.types">core.types</a>
- &#8226;   <a href="#glob">glob</a>
- &#8226;   <a href="#json">json</a>
- &#8226;   <a href="#multiprocessing">multiprocessing</a>
+    <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
  &#8226;   <a href="#os">os</a>
- &#8226;   <a href="#queue">queue</a>
- &#8226;   <a href="#re">re</a>
- &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#ui">ui</a>
- &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
  &#8226;   <a href="#workers.builder">workers.builder</a>
  &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
 imported by:
     <a href="#ui.runtime_mixins">ui.runtime_mixins</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="ui.clangd_mixins"></a>
+  <a target="code" href="///E:/software_dev/antigravity/embedded_tool/ui/clangd_mixins.py" type="text/plain"><tt>ui.clangd_mixins</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
+ &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
+ &#8226;   <a href="#json">json</a>
+ &#8226;   <a href="#os">os</a>
+ &#8226;   <a href="#re">re</a>
+ &#8226;   <a href="#ui">ui</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#ui.workflow_mixins">ui.workflow_mixins</a>
 
   </div>
 
@@ -27542,20 +27565,34 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
+    <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
  &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
  &#8226;   <a href="#ui.tool_windows">ui.tool_windows</a>
  &#8226;   <a href="#ui.window">ui.window</a>
+
+  </div>
+
+</div>
+
+<div class="node">
+  <a name="ui.code_quality_mixins"></a>
+  <a target="code" href="///E:/software_dev/antigravity/embedded_tool/ui/code_quality_mixins.py" type="text/plain"><tt>ui.code_quality_mixins</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
+ &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
+ &#8226;   <a href="#core.clang_tools">core.clang_tools</a>
+ &#8226;   <a href="#core.clangd_client">core.clangd_client</a>
+ &#8226;   <a href="#core.editor_preferences">core.editor_preferences</a>
+ &#8226;   <a href="#html">html</a>
+ &#8226;   <a href="#os">os</a>
+ &#8226;   <a href="#ui">ui</a>
+ &#8226;   <a href="#ui.preferences_dialog">ui.preferences_dialog</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#ui.workflow_mixins">ui.workflow_mixins</a>
 
   </div>
 
@@ -27573,23 +27610,11 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
+    <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
  &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
  &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
  &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
  &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#ui.window">ui.window</a>
 
   </div>
 
@@ -27601,37 +27626,14 @@ imported by:
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
- &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
  &#8226;   <a href="#core.svd">core.svd</a>
- &#8226;   <a href="#core.types">core.types</a>
+ &#8226;   <a href="#core.watch_expressions">core.watch_expressions</a>
  &#8226;   <a href="#datetime">datetime</a>
- &#8226;   <a href="#glob">glob</a>
  &#8226;   <a href="#html">html</a>
- &#8226;   <a href="#json">json</a>
- &#8226;   <a href="#multiprocessing">multiprocessing</a>
  &#8226;   <a href="#os">os</a>
- &#8226;   <a href="#queue">queue</a>
- &#8226;   <a href="#re">re</a>
- &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#time">time</a>
  &#8226;   <a href="#ui">ui</a>
- &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
  &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
@@ -27676,20 +27678,8 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.debug_panes">ui.debug_panes</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
+    <a href="#ui.debug_panes">ui.debug_panes</a>
  &#8226;   <a href="#ui.editor_panes">ui.editor_panes</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
  &#8226;   <a href="#ui.tool_windows">ui.tool_windows</a>
  &#8226;   <a href="#ui.window">ui.window</a>
 
@@ -27707,33 +27697,14 @@ imports:
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
  &#8226;   <a href="#bisect">bisect</a>
  &#8226;   <a href="#concurrent.futures">concurrent.futures</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
- &#8226;   <a href="#core.svd">core.svd</a>
- &#8226;   <a href="#core.types">core.types</a>
- &#8226;   <a href="#glob">glob</a>
  &#8226;   <a href="#json">json</a>
- &#8226;   <a href="#multiprocessing">multiprocessing</a>
  &#8226;   <a href="#os">os</a>
- &#8226;   <a href="#queue">queue</a>
  &#8226;   <a href="#re">re</a>
  &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
+ &#8226;   <a href="#tempfile">tempfile</a>
  &#8226;   <a href="#ui">ui</a>
  &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
  &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
@@ -27769,35 +27740,10 @@ imported by:
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
- &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
  &#8226;   <a href="#core.elf">core.elf</a>
- &#8226;   <a href="#core.svd">core.svd</a>
- &#8226;   <a href="#core.types">core.types</a>
- &#8226;   <a href="#glob">glob</a>
- &#8226;   <a href="#json">json</a>
- &#8226;   <a href="#multiprocessing">multiprocessing</a>
  &#8226;   <a href="#os">os</a>
- &#8226;   <a href="#queue">queue</a>
- &#8226;   <a href="#re">re</a>
- &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#ui">ui</a>
- &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
@@ -27823,19 +27769,7 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.window">ui.window</a>
 
   </div>
 
@@ -27847,35 +27781,10 @@ imported by:
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
- &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
- &#8226;   <a href="#core.svd">core.svd</a>
- &#8226;   <a href="#core.types">core.types</a>
- &#8226;   <a href="#glob">glob</a>
- &#8226;   <a href="#json">json</a>
- &#8226;   <a href="#multiprocessing">multiprocessing</a>
  &#8226;   <a href="#os">os</a>
- &#8226;   <a href="#queue">queue</a>
- &#8226;   <a href="#re">re</a>
- &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#ui">ui</a>
- &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
  &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
@@ -27887,41 +27796,36 @@ imported by:
 </div>
 
 <div class="node">
+  <a name="ui.preferences_dialog"></a>
+  <a target="code" href="///E:/software_dev/antigravity/embedded_tool/ui/preferences_dialog.py" type="text/plain"><tt>ui.preferences_dialog</tt></a>
+<span class="moduletype">SourceModule</span>  <div class="import">
+imports:
+    <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
+ &#8226;   <a href="#core.clang_tools">core.clang_tools</a>
+ &#8226;   <a href="#core.editor_preferences">core.editor_preferences</a>
+ &#8226;   <a href="#ui">ui</a>
+
+  </div>
+  <div class="import">
+imported by:
+    <a href="#ui.code_quality_mixins">ui.code_quality_mixins</a>
+
+  </div>
+
+</div>
+
+<div class="node">
   <a name="ui.project_config_mixins"></a>
   <a target="code" href="///E:/software_dev/antigravity/embedded_tool/ui/project_config_mixins.py" type="text/plain"><tt>ui.project_config_mixins</tt></a>
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
-    <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
- &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
- &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
+    <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
  &#8226;   <a href="#core.runtime_paths">core.runtime_paths</a>
- &#8226;   <a href="#core.svd">core.svd</a>
- &#8226;   <a href="#core.types">core.types</a>
  &#8226;   <a href="#glob">glob</a>
  &#8226;   <a href="#json">json</a>
- &#8226;   <a href="#multiprocessing">multiprocessing</a>
  &#8226;   <a href="#os">os</a>
- &#8226;   <a href="#queue">queue</a>
- &#8226;   <a href="#re">re</a>
  &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#ui">ui</a>
- &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
@@ -27943,19 +27847,7 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
 
   </div>
 
@@ -27977,19 +27869,7 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
 
   </div>
 
@@ -28024,36 +27904,13 @@ imported by:
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
- &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
  &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
- &#8226;   <a href="#core.svd">core.svd</a>
  &#8226;   <a href="#core.types">core.types</a>
- &#8226;   <a href="#glob">glob</a>
- &#8226;   <a href="#json">json</a>
  &#8226;   <a href="#multiprocessing">multiprocessing</a>
- &#8226;   <a href="#os">os</a>
  &#8226;   <a href="#queue">queue</a>
- &#8226;   <a href="#re">re</a>
- &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#ui">ui</a>
- &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
  &#8226;   <a href="#ui.scope_window">ui.scope_window</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
@@ -28103,19 +27960,7 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
 
   </div>
 
@@ -28129,33 +27974,10 @@ imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
  &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
- &#8226;   <a href="#core.svd">core.svd</a>
- &#8226;   <a href="#core.types">core.types</a>
  &#8226;   <a href="#glob">glob</a>
- &#8226;   <a href="#json">json</a>
- &#8226;   <a href="#multiprocessing">multiprocessing</a>
  &#8226;   <a href="#os">os</a>
- &#8226;   <a href="#queue">queue</a>
  &#8226;   <a href="#re">re</a>
- &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#ui">ui</a>
- &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
@@ -28172,35 +27994,11 @@ imported by:
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
- &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
- &#8226;   <a href="#core.svd">core.svd</a>
- &#8226;   <a href="#core.types">core.types</a>
- &#8226;   <a href="#glob">glob</a>
- &#8226;   <a href="#json">json</a>
  &#8226;   <a href="#multiprocessing">multiprocessing</a>
- &#8226;   <a href="#os">os</a>
  &#8226;   <a href="#queue">queue</a>
- &#8226;   <a href="#re">re</a>
- &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#ui">ui</a>
- &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
  &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
@@ -28219,33 +28017,13 @@ imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
  &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
- &#8226;   <a href="#core.svd">core.svd</a>
- &#8226;   <a href="#core.types">core.types</a>
- &#8226;   <a href="#glob">glob</a>
- &#8226;   <a href="#json">json</a>
- &#8226;   <a href="#multiprocessing">multiprocessing</a>
- &#8226;   <a href="#os">os</a>
- &#8226;   <a href="#queue">queue</a>
- &#8226;   <a href="#re">re</a>
- &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#ui">ui</a>
  &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
  &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
  &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
  &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
  &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
  &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
@@ -28262,35 +28040,9 @@ imported by:
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
- &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
- &#8226;   <a href="#core.svd">core.svd</a>
- &#8226;   <a href="#core.types">core.types</a>
- &#8226;   <a href="#glob">glob</a>
- &#8226;   <a href="#json">json</a>
- &#8226;   <a href="#multiprocessing">multiprocessing</a>
  &#8226;   <a href="#os">os</a>
- &#8226;   <a href="#queue">queue</a>
- &#8226;   <a href="#re">re</a>
- &#8226;   <a href="#shutil">shutil</a>
- &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#ui">ui</a>
- &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
- &#8226;   <a href="#ui.docking">ui.docking</a>
- &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
@@ -28332,19 +28084,7 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
 
   </div>
 
@@ -28358,6 +28098,7 @@ imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
  &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
+ &#8226;   <a href="#core.process_utils">core.process_utils</a>
  &#8226;   <a href="#os">os</a>
  &#8226;   <a href="#shutil">shutil</a>
  &#8226;   <a href="#subprocess">subprocess</a>
@@ -28367,19 +28108,7 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
 
   </div>
 
@@ -28400,20 +28129,8 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
+    <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
  &#8226;   <a href="#ui.scope_window">ui.scope_window</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
 
   </div>
 
@@ -28449,6 +28166,7 @@ imports:
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
  &#8226;   <a href="#core.decoder">core.decoder</a>
  &#8226;   <a href="#core.types">core.types</a>
+ &#8226;   <a href="#core.watch_expressions">core.watch_expressions</a>
  &#8226;   <a href="#re">re</a>
  &#8226;   <a href="#ui">ui</a>
  &#8226;   <a href="#ui.components">ui.components</a>
@@ -28456,19 +28174,7 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
 
   </div>
 
@@ -28482,35 +28188,16 @@ imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
  &#8226;   <a href="#PyQt6.QtGui">PyQt6.QtGui</a>
  &#8226;   <a href="#PyQt6.QtWidgets">PyQt6.QtWidgets</a>
- &#8226;   <a href="#core.bandwidth">core.bandwidth</a>
- &#8226;   <a href="#core.elf">core.elf</a>
+ &#8226;   <a href="#core.editor_preferences">core.editor_preferences</a>
  &#8226;   <a href="#core.runtime_paths">core.runtime_paths</a>
- &#8226;   <a href="#core.svd">core.svd</a>
- &#8226;   <a href="#core.types">core.types</a>
- &#8226;   <a href="#glob">glob</a>
- &#8226;   <a href="#json">json</a>
  &#8226;   <a href="#multiprocessing">multiprocessing</a>
  &#8226;   <a href="#os">os</a>
- &#8226;   <a href="#queue">queue</a>
- &#8226;   <a href="#re">re</a>
- &#8226;   <a href="#shutil">shutil</a>
  &#8226;   <a href="#sys">sys</a>
  &#8226;   <a href="#ui">ui</a>
  &#8226;   <a href="#ui.code_editor">ui.code_editor</a>
- &#8226;   <a href="#ui.components">ui.components</a>
  &#8226;   <a href="#ui.docking">ui.docking</a>
  &#8226;   <a href="#ui.icon_factory">ui.icon_factory</a>
- &#8226;   <a href="#ui.project_tree">ui.project_tree</a>
- &#8226;   <a href="#ui.pyocd_targets">ui.pyocd_targets</a>
- &#8226;   <a href="#ui.search_dialog">ui.search_dialog</a>
- &#8226;   <a href="#ui.svd_registers">ui.svd_registers</a>
- &#8226;   <a href="#ui.terminal_panel">ui.terminal_panel</a>
- &#8226;   <a href="#ui.theme_manager">ui.theme_manager</a>
- &#8226;   <a href="#ui.watch_tree">ui.watch_tree</a>
  &#8226;   <a href="#ui.workspace_mixins">ui.workspace_mixins</a>
- &#8226;   <a href="#workers.builder">workers.builder</a>
- &#8226;   <a href="#workers.flasher">workers.flasher</a>
- &#8226;   <a href="#workers.monitor">workers.monitor</a>
 
   </div>
   <div class="import">
@@ -28527,6 +28214,8 @@ imported by:
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
     <a href="#ui">ui</a>
+ &#8226;   <a href="#ui.clangd_mixins">ui.clangd_mixins</a>
+ &#8226;   <a href="#ui.code_quality_mixins">ui.code_quality_mixins</a>
  &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
  &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
  &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
@@ -28630,7 +28319,8 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#email.utils">email.utils</a>
+    <a href="#core.clangd_client">core.clangd_client</a>
+ &#8226;   <a href="#email.utils">email.utils</a>
  &#8226;   <a href="#http.client">http.client</a>
  &#8226;   <a href="#http.cookiejar">http.cookiejar</a>
  &#8226;   <a href="#http.server">http.server</a>
@@ -29690,6 +29380,7 @@ imported by:
 <span class="moduletype">SourceModule</span>  <div class="import">
 imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
+ &#8226;   <a href="#core.process_utils">core.process_utils</a>
  &#8226;   <a href="#core.runtime_paths">core.runtime_paths</a>
  &#8226;   <a href="#html">html</a>
  &#8226;   <a href="#os">os</a>
@@ -29702,19 +29393,7 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
 
   </div>
 
@@ -29727,6 +29406,7 @@ imported by:
 imports:
     <a href="#PyQt6.QtCore">PyQt6.QtCore</a>
  &#8226;   <a href="#base64">base64</a>
+ &#8226;   <a href="#core.process_utils">core.process_utils</a>
  &#8226;   <a href="#html">html</a>
  &#8226;   <a href="#json">json</a>
  &#8226;   <a href="#os">os</a>
@@ -29741,19 +29421,7 @@ imports:
   <div class="import">
 imported by:
     <a href="#main.py">main.py</a>
- &#8226;   <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
  &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
 
   </div>
 
@@ -29774,19 +29442,7 @@ imports:
   </div>
   <div class="import">
 imported by:
-    <a href="#ui.breakpoint_manager_mixins">ui.breakpoint_manager_mixins</a>
- &#8226;   <a href="#ui.build_flash_mixins">ui.build_flash_mixins</a>
- &#8226;   <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
- &#8226;   <a href="#ui.editor_management_mixins">ui.editor_management_mixins</a>
- &#8226;   <a href="#ui.elf_symbol_mixins">ui.elf_symbol_mixins</a>
- &#8226;   <a href="#ui.lifecycle_mixins">ui.lifecycle_mixins</a>
- &#8226;   <a href="#ui.project_config_mixins">ui.project_config_mixins</a>
- &#8226;   <a href="#ui.scope_bridge_mixins">ui.scope_bridge_mixins</a>
- &#8226;   <a href="#ui.search_navigation_mixins">ui.search_navigation_mixins</a>
- &#8226;   <a href="#ui.source_bootstrap_mixins">ui.source_bootstrap_mixins</a>
- &#8226;   <a href="#ui.source_ui_mixins">ui.source_ui_mixins</a>
- &#8226;   <a href="#ui.stack_trace_mixins">ui.stack_trace_mixins</a>
- &#8226;   <a href="#ui.window">ui.window</a>
+    <a href="#ui.debug_control_mixins">ui.debug_control_mixins</a>
 
   </div>
 
@@ -29799,7 +29455,9 @@ imported by:
 imports:
     <a href="#core.backend">core.backend</a>
  &#8226;   <a href="#core.conditions">core.conditions</a>
+ &#8226;   <a href="#core.decoder">core.decoder</a>
  &#8226;   <a href="#core.elf">core.elf</a>
+ &#8226;   <a href="#core.gdb_evaluator">core.gdb_evaluator</a>
  &#8226;   <a href="#core.types">core.types</a>
  &#8226;   <a href="#multiprocessing">multiprocessing</a>
  &#8226;   <a href="#os">os</a>

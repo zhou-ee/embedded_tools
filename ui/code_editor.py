@@ -11,6 +11,65 @@ from PyQt6.QtWidgets import (
 )
 
 
+CPP_KEYWORD_WORDS = {
+    "if", "else", "for", "while", "do", "switch", "case", "default",
+    "break", "continue", "return", "goto", "namespace", "using",
+    "template", "typename", "new", "delete", "sizeof", "typedef",
+    "virtual", "override", "inline", "extern", "volatile", "const",
+    "static", "mutable", "public", "private", "protected", "class",
+    "struct", "enum", "union", "operator", "friend", "try", "catch",
+    "throw", "constexpr", "consteval", "constinit", "noexcept",
+    "auto",
+}
+
+CPP_TYPE_WORDS = {
+    "void", "bool", "char", "wchar_t", "char8_t", "char16_t", "char32_t",
+    "short", "int", "long", "float", "double", "signed", "unsigned",
+    "size_t", "ssize_t", "ptrdiff_t",
+    "int8_t", "int16_t", "int32_t", "int64_t",
+    "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+    "int_least8_t", "int_least16_t", "int_least32_t", "int_least64_t",
+    "uint_least8_t", "uint_least16_t", "uint_least32_t", "uint_least64_t",
+    "int_fast8_t", "int_fast16_t", "int_fast32_t", "int_fast64_t",
+    "uint_fast8_t", "uint_fast16_t", "uint_fast32_t", "uint_fast64_t",
+    "intmax_t", "uintmax_t",
+}
+
+CPP_ATTRIBUTE_WORDS = {
+    "__attribute__", "__attribute", "__declspec", "__declspec__",
+}
+
+CPP_ATTRIBUTE_ARGUMENT_WORDS = {
+    "weak", "weakref", "alias", "packed", "aligned", "section",
+    "used", "unused", "naked", "noinline", "always_inline", "flatten",
+    "hot", "cold", "interrupt", "noreturn", "returns_nonnull",
+    "warn_unused_result", "nonnull", "deprecated", "fallthrough",
+    "maybe_unused", "constructor", "destructor", "visibility", "format",
+    "format_arg", "pure", "const", "malloc", "cleanup", "mode", "optimize",
+}
+
+CMAKE_ARGUMENT_KEYWORDS = {
+    "PUBLIC", "PRIVATE", "INTERFACE", "STATIC", "SHARED", "MODULE", "OBJECT",
+    "IMPORTED", "ALIAS", "GLOBAL", "EXCLUDE_FROM_ALL", "SYSTEM", "BEFORE",
+    "AFTER", "CACHE", "FORCE", "PARENT_SCOPE", "INTERNAL", "BOOL", "STRING",
+    "FILEPATH", "PATH", "VERSION", "LANGUAGES", "REQUIRED", "QUIET",
+    "OPTIONAL", "CONFIG", "COMPONENTS", "NO_MODULE", "NO_DEFAULT_PATH",
+    "COMMAND", "DEPENDS", "WORKING_DIRECTORY", "COMMENT", "VERBATIM",
+    "OUTPUT", "BYPRODUCTS", "TARGET", "SOURCES", "DESTINATION", "FILES",
+    "DIRECTORY", "RUNTIME", "LIBRARY", "ARCHIVE", "INCLUDES", "PROPERTY",
+    "PROPERTIES", "NAME", "VALUE", "TRUE", "FALSE", "ON", "OFF", "YES",
+    "NO", "AND", "OR", "NOT", "MATCHES", "LESS", "GREATER", "EQUAL",
+    "STREQUAL", "STRLESS", "STRGREATER", "DEFINED", "EXISTS", "IS_DIRECTORY",
+    "IS_ABSOLUTE", "POLICY", "NEW", "OLD",
+}
+
+CMAKE_FLOW_COMMANDS = {
+    "if", "elseif", "else", "endif", "foreach", "endforeach",
+    "while", "endwhile", "function", "endfunction", "macro", "endmacro",
+    "break", "continue", "return",
+}
+
+
 def create_code_font(point_size=10):
     preferred_families = ["JetBrains Mono", "Cascadia Mono", "Consolas", "Courier New"]
     available_families = set(QFontDatabase.families())
@@ -30,7 +89,6 @@ class CCppHighlighter(QSyntaxHighlighter):
         self.semantic_tokens = {}
         self.semantic_token_formats = {}
         self.lexical_formats = {}
-        self._semantic_ready = False
         self.refresh_theme()
 
     def _is_dark_mode(self):
@@ -99,15 +157,15 @@ class CCppHighlighter(QSyntaxHighlighter):
         self.lexical_formats = {
             "keyword": self._make_format(colors["keyword"], bold=True),
             "type": self._make_format(colors["type"]),
+            "attribute": self._make_format(colors["macro"]),
             "preprocessor": self._make_format(colors["preprocessor"]),
             "comment": self._make_format(colors["comment"], italic=True),
             "string": self._make_format(colors["string"]),
+            "number": self._make_format(colors["number"]),
         }
         self.rehighlight()
 
     def highlightBlock(self, text):
-        if not self._semantic_ready:
-            return
         self._apply_keyword_and_type_words(text)
         self._apply_lexical_gaps(text)
         self._apply_semantic_tokens(text)
@@ -128,14 +186,35 @@ class CCppHighlighter(QSyntaxHighlighter):
                 "length": length,
                 "type": str(token.get("type", "")),
             })
+        if by_line == self.semantic_tokens:
+            return
+        previous_lines = set(self.semantic_tokens.keys())
         self.semantic_tokens = by_line
-        self._semantic_ready = True
-        self.rehighlight()
+        self._rehighlight_lines(previous_lines | set(by_line.keys()))
 
     def clear_semantic_tokens(self):
+        if not self.semantic_tokens:
+            return
+        previous_lines = set(self.semantic_tokens.keys())
         self.semantic_tokens = {}
-        self._semantic_ready = False
-        self.rehighlight()
+        self._rehighlight_lines(previous_lines)
+
+    def _rehighlight_lines(self, line_numbers):
+        if not line_numbers:
+            return
+        document = self.document()
+        normalized_lines = set()
+        for line in line_numbers:
+            try:
+                line = int(line)
+            except (TypeError, ValueError):
+                continue
+            if line >= 0:
+                normalized_lines.add(line)
+        for line in sorted(normalized_lines):
+            block = document.findBlockByLineNumber(line)
+            if block.isValid():
+                self.rehighlightBlock(block)
 
     def _apply_preprocessor_line(self, text):
         stripped = text.lstrip()
@@ -158,28 +237,6 @@ class CCppHighlighter(QSyntaxHighlighter):
             self.setFormat(header_start, header_end - header_start + 1, self.lexical_formats["string"])
 
     def _apply_keyword_and_type_words(self, text):
-        keyword_words = {
-            "if", "else", "for", "while", "do", "switch", "case", "default",
-            "break", "continue", "return", "goto", "namespace", "using",
-            "template", "typename", "new", "delete", "sizeof", "typedef",
-            "virtual", "override", "inline", "extern", "volatile", "const",
-            "static", "mutable", "public", "private", "protected", "class",
-            "struct", "enum", "union", "operator", "friend", "try", "catch",
-            "throw", "constexpr", "consteval", "constinit", "noexcept",
-            "auto",
-        }
-        type_words = {
-            "void", "bool", "char", "wchar_t", "char8_t", "char16_t", "char32_t",
-            "short", "int", "long", "float", "double", "signed", "unsigned",
-            "size_t", "ssize_t", "ptrdiff_t",
-            "int8_t", "int16_t", "int32_t", "int64_t",
-            "uint8_t", "uint16_t", "uint32_t", "uint64_t",
-            "int_least8_t", "int_least16_t", "int_least32_t", "int_least64_t",
-            "uint_least8_t", "uint_least16_t", "uint_least32_t", "uint_least64_t",
-            "int_fast8_t", "int_fast16_t", "int_fast32_t", "int_fast64_t",
-            "uint_fast8_t", "uint_fast16_t", "uint_fast32_t", "uint_fast64_t",
-            "intmax_t", "uintmax_t",
-        }
         keyword_fmt = self.lexical_formats.get("keyword")
         type_fmt = self.lexical_formats.get("type")
         if keyword_fmt is None and type_fmt is None:
@@ -197,10 +254,144 @@ class CCppHighlighter(QSyntaxHighlighter):
             while index < text_len and (text[index].isalnum() or text[index] == "_"):
                 index += 1
             word = text[start:index]
-            if word in keyword_words and keyword_fmt is not None:
+            if word in CPP_KEYWORD_WORDS and keyword_fmt is not None:
                 self.setFormat(start, len(word), keyword_fmt)
-            elif word in type_words and type_fmt is not None:
+            elif word in CPP_TYPE_WORDS and type_fmt is not None:
                 self.setFormat(start, len(word), type_fmt)
+            elif word in CPP_ATTRIBUTE_WORDS and self.lexical_formats.get("attribute") is not None:
+                self.setFormat(start, len(word), self.lexical_formats["attribute"])
+                self._apply_attribute_argument_words(text, index)
+
+    def _matching_paren_span(self, text, open_index):
+        text_len = len(text)
+        if open_index < 0 or open_index >= text_len or text[open_index] != "(":
+            return None
+        depth = 0
+        index = open_index
+        while index < text_len:
+            char = text[index]
+            if char in {'"', "'"}:
+                quote = char
+                index += 1
+                escaped = False
+                while index < text_len:
+                    current = text[index]
+                    if escaped:
+                        escaped = False
+                    elif current == "\\":
+                        escaped = True
+                    elif current == quote:
+                        index += 1
+                        break
+                    index += 1
+                continue
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    return open_index, index + 1
+            index += 1
+        return open_index, text_len
+
+    def _apply_attribute_argument_words(self, text, index):
+        attr_fmt = self.lexical_formats.get("attribute")
+        if attr_fmt is None:
+            return
+        text_len = len(text)
+        while index < text_len and text[index].isspace():
+            index += 1
+        if index >= text_len or text[index] != "(":
+            return
+        outer_span = self._matching_paren_span(text, index)
+        if not outer_span:
+            return
+        _outer_start, outer_end = outer_span
+        scan = index + 1
+        while scan < outer_end - 1:
+            char = text[scan]
+            if not (char.isalpha() or char == "_"):
+                scan += 1
+                continue
+            start = scan
+            scan += 1
+            while scan < outer_end - 1 and (text[scan].isalnum() or text[scan] == "_"):
+                scan += 1
+            word = text[start:scan]
+            if word in CPP_ATTRIBUTE_ARGUMENT_WORDS:
+                self.setFormat(start, len(word), attr_fmt)
+
+    def _consume_number_literal(self, text, start):
+        text_len = len(text)
+        if start >= text_len:
+            return None
+
+        index = start
+        first = text[index]
+        if first == ".":
+            if index + 1 >= text_len or not text[index + 1].isdigit():
+                return None
+        elif not first.isdigit():
+            return None
+
+        def _is_hex_digit(char):
+            return char.isdigit() or "a" <= char.lower() <= "f" or char == "'"
+
+        def _is_dec_digit(char):
+            return char.isdigit() or char == "'"
+
+        if text[index] == "0" and index + 1 < text_len and text[index + 1] in "xX":
+            index += 2
+            digits_start = index
+            while index < text_len and _is_hex_digit(text[index]):
+                index += 1
+            if index < text_len and text[index] == ".":
+                index += 1
+                while index < text_len and _is_hex_digit(text[index]):
+                    index += 1
+            if index < text_len and text[index] in "pP":
+                index += 1
+                if index < text_len and text[index] in "+-":
+                    index += 1
+                exp_start = index
+                while index < text_len and _is_dec_digit(text[index]):
+                    index += 1
+                if index == exp_start:
+                    return None
+            elif index == digits_start:
+                return None
+        elif text[index] == "0" and index + 1 < text_len and text[index + 1] in "bB":
+            index += 2
+            digits_start = index
+            while index < text_len and text[index] in "01'":
+                index += 1
+            if index == digits_start:
+                return None
+        else:
+            has_digits = False
+            while index < text_len and _is_dec_digit(text[index]):
+                has_digits = True
+                index += 1
+            if index < text_len and text[index] == ".":
+                index += 1
+                while index < text_len and _is_dec_digit(text[index]):
+                    has_digits = True
+                    index += 1
+            if index < text_len and text[index] in "eE":
+                index += 1
+                if index < text_len and text[index] in "+-":
+                    index += 1
+                exp_start = index
+                while index < text_len and _is_dec_digit(text[index]):
+                    index += 1
+                if index == exp_start:
+                    return None
+            if not has_digits and first != ".":
+                return None
+
+        while index < text_len and text[index] in "uUlLfF":
+            index += 1
+        return index
 
     def _apply_lexical_gaps(self, text):
         self.setCurrentBlockState(0)
@@ -248,6 +439,16 @@ class CCppHighlighter(QSyntaxHighlighter):
                 self.setFormat(i, end - i, self.lexical_formats["string"])
                 i = end
                 continue
+            previous_is_identifier = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+            if (
+                not previous_is_identifier
+                and (char.isdigit() or (char == "." and i + 1 < text_len and text[i + 1].isdigit()))
+            ):
+                end = self._consume_number_literal(text, i)
+                if end is not None and end > i:
+                    self.setFormat(i, end - i, self.lexical_formats["number"])
+                    i = end
+                    continue
             i += 1
 
     def _apply_semantic_tokens(self, text):
@@ -271,13 +472,183 @@ class CCppHighlighter(QSyntaxHighlighter):
 class CMakeHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
         super().__init__(document)
+        self.formats = {}
         self.refresh_theme()
 
+    def _is_dark_mode(self):
+        app = QApplication.instance()
+        if app is None:
+            return True
+        value = app.property("is_dark_mode")
+        return True if value is None else bool(value)
+
+    def _make_format(self, color, bold=False, italic=False):
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(color))
+        if bold:
+            fmt.setFontWeight(QFont.Weight.Bold)
+        fmt.setFontItalic(bool(italic))
+        return fmt
+
+    def _syntax_colors(self):
+        if self._is_dark_mode():
+            return {
+                "command": "#61afef",
+                "keyword": "#c678dd",
+                "variable": "#e06c75",
+                "number": "#d19a66",
+                "string": "#98c379",
+                "comment": "#5c6370",
+            }
+        return {
+            "command": "#4078f2",
+            "keyword": "#a626a4",
+            "variable": "#e45649",
+            "number": "#986801",
+            "string": "#50a14f",
+            "comment": "#a0a1a7",
+        }
+
     def refresh_theme(self):
+        colors = self._syntax_colors()
+        self.formats = {
+            "command": self._make_format(colors["command"]),
+            "keyword": self._make_format(colors["keyword"], bold=True),
+            "variable": self._make_format(colors["variable"]),
+            "number": self._make_format(colors["number"]),
+            "string": self._make_format(colors["string"]),
+            "comment": self._make_format(colors["comment"], italic=True),
+        }
         self.rehighlight()
 
+    def _consume_bracket_open(self, text, index):
+        match = re.match(r"#?\[(=*)\[", text[index:])
+        if not match:
+            return None
+        equals = match.group(1)
+        return len(match.group(0)), len(equals), f"]{equals}]"
+
+    def _apply_multiline_state(self, text):
+        state = self.previousBlockState()
+        if state < 100:
+            return 0, False
+        is_comment = 100 <= state < 200
+        equals_count = state - (100 if is_comment else 200)
+        close = "]" + ("=" * equals_count) + "]"
+        fmt = self.formats["comment" if is_comment else "string"]
+        end = text.find(close)
+        if end < 0:
+            self.setFormat(0, len(text), fmt)
+            self.setCurrentBlockState(state)
+            return len(text), True
+        self.setFormat(0, end + len(close), fmt)
+        return end + len(close), False
+
+    def _consume_quoted_string(self, text, index):
+        text_len = len(text)
+        end = index + 1
+        escaped = False
+        while end < text_len:
+            char = text[end]
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                end += 1
+                return end, False
+            end += 1
+        return text_len, True
+
+    def _consume_variable(self, text, index):
+        for opener, closer in (("$ENV{", "}"), ("$CACHE{", "}"), ("${", "}"), ("$<", ">")):
+            if text.startswith(opener, index):
+                end = text.find(closer, index + len(opener))
+                return len(text) if end < 0 else end + 1
+        return None
+
+    def _consume_number(self, text, index):
+        match = re.match(r"(?<![A-Za-z_])(?:0[xX][0-9A-Fa-f]+|\d+(?:\.\d+)?)(?![A-Za-z_])", text[index:])
+        return index + len(match.group(0)) if match else None
+
     def highlightBlock(self, text):
-        return
+        self.setCurrentBlockState(0)
+        index, done = self._apply_multiline_state(text)
+        if done:
+            return
+
+        text_len = len(text)
+        while index < text_len:
+            char = text[index]
+
+            if char == "#":
+                bracket = self._consume_bracket_open(text, index)
+                if bracket:
+                    open_len, equals_count, close = bracket
+                    end = text.find(close, index + open_len)
+                    if end < 0:
+                        self.setFormat(index, text_len - index, self.formats["comment"])
+                        self.setCurrentBlockState(100 + equals_count)
+                        return
+                    self.setFormat(index, end + len(close) - index, self.formats["comment"])
+                    index = end + len(close)
+                    continue
+                self.setFormat(index, text_len - index, self.formats["comment"])
+                return
+
+            if char == "[":
+                bracket = self._consume_bracket_open(text, index)
+                if bracket:
+                    open_len, equals_count, close = bracket
+                    end = text.find(close, index + open_len)
+                    if end < 0:
+                        self.setFormat(index, text_len - index, self.formats["string"])
+                        self.setCurrentBlockState(200 + equals_count)
+                        return
+                    self.setFormat(index, end + len(close) - index, self.formats["string"])
+                    index = end + len(close)
+                    continue
+
+            if char == '"':
+                end, continued = self._consume_quoted_string(text, index)
+                self.setFormat(index, end - index, self.formats["string"])
+                if continued:
+                    self.setCurrentBlockState(200)
+                    return
+                index = end
+                continue
+
+            variable_end = self._consume_variable(text, index)
+            if variable_end is not None:
+                self.setFormat(index, variable_end - index, self.formats["variable"])
+                index = variable_end
+                continue
+
+            if char.isdigit():
+                number_end = self._consume_number(text, index)
+                if number_end is not None:
+                    self.setFormat(index, number_end - index, self.formats["number"])
+                    index = number_end
+                    continue
+
+            if char.isalpha() or char == "_":
+                start = index
+                index += 1
+                while index < text_len and (text[index].isalnum() or text[index] in "_-"):
+                    index += 1
+                word = text[start:index]
+                lower_word = word.lower()
+                lookahead = index
+                while lookahead < text_len and text[lookahead].isspace():
+                    lookahead += 1
+                if lookahead < text_len and text[lookahead] == "(":
+                    fmt = self.formats["keyword"] if lower_word in CMAKE_FLOW_COMMANDS else self.formats["command"]
+                    self.setFormat(start, len(word), fmt)
+                elif word.upper() in CMAKE_ARGUMENT_KEYWORDS:
+                    self.setFormat(start, len(word), self.formats["keyword"])
+                continue
+
+            index += 1
 
 
 class LineNumberArea(QWidget):
@@ -1376,7 +1747,12 @@ class CodeEditor(QPlainTextEdit):
         return max(0, end - len(prefix)), end
 
     def _completion_edit_from_item(self, item):
-        text = self._plain_completion_text(item.get("new_text") or item.get("insert_text") or item.get("label", ""))
+        text_source = item.get("new_text")
+        if text_source is None:
+            text_source = item.get("insert_text")
+        if text_source is None:
+            text_source = str(item.get("label", "") or "").strip()
+        text = self._plain_completion_text(text_source)
         start = item.get("replace_start")
         end = item.get("replace_end")
         if start is None or end is None:
@@ -1409,6 +1785,12 @@ class CodeEditor(QPlainTextEdit):
         edits.append(main_edit)
 
         cursor = self.textCursor()
+        cursor_position = main_edit["start"] + len(main_edit["text"])
+        for edit in edits:
+            if edit.get("main"):
+                continue
+            if edit["end"] <= main_edit["start"]:
+                cursor_position += len(edit["text"]) - (edit["end"] - edit["start"])
         cursor.beginEditBlock()
         try:
             for edit in sorted(edits, key=lambda entry: (entry["start"], entry["end"]), reverse=True):
@@ -1417,7 +1799,7 @@ class CodeEditor(QPlainTextEdit):
                 cursor.insertText(edit["text"])
         finally:
             cursor.endEditBlock()
-        cursor.setPosition(main_edit["start"] + len(main_edit["text"]))
+        cursor.setPosition(max(0, cursor_position))
         self.setTextCursor(cursor)
         self.setFocus(Qt.FocusReason.OtherFocusReason)
         return True

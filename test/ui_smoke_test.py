@@ -400,6 +400,15 @@ def main():
         window.save_current_file()
         with open(source_path, "r", encoding="utf-8") as handle:
             assert "floating_smoke" in handle.read()
+        assert wait_for(
+            lambda: window._editor_watch_key(source_path) not in window._editor_internal_save_paths,
+            2.0,
+        )
+        external_text = "int main(void) { return 1; }\n// external update\n"
+        with open(source_path, "w", encoding="utf-8") as handle:
+            handle.write(external_text)
+        assert wait_for(lambda: editor.toPlainText() == external_text, 3.0)
+        assert wait_for(lambda: not editor.document().isModified(), 1.0)
         editor_dialog.dock_back()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         app.processEvents()

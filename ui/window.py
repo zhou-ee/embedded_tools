@@ -4,7 +4,7 @@ import multiprocessing
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QApplication, QTabBar
 )
-from PyQt6.QtCore import Qt, QSettings, QTimer, QRect, QPoint, QEvent
+from PyQt6.QtCore import Qt, QSettings, QTimer, QRect, QPoint, QEvent, QFileSystemWatcher
 from PyQt6.QtGui import QKeySequence, QShortcut
 
 from ui.icon_factory import IconFactoryMixin
@@ -46,6 +46,11 @@ class DebuggerWindow(IconFactoryMixin, SourceWorkflowMixin, RuntimeWorkflowMixin
         self._watch_address_index_signature = None
         self.project_dir = ""
         self.tab_files = {}  # 跟踪编辑器打开的文件：editor_widget -> file_path
+        self.editor_file_watcher = QFileSystemWatcher(self)
+        self.editor_file_watcher.fileChanged.connect(self.on_watched_editor_file_changed)
+        self._editor_reload_timers = {}
+        self._editor_internal_save_paths = set()
+        self._editor_external_change_prompted = set()
         self.openocd_path = self.auto_detect_openocd()
         self.flash_pending = False
         

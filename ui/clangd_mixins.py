@@ -275,8 +275,8 @@ class ClangdIntegrationMixin:
     def _completion_text_from_item(self, item):
         text_edit = item.get("textEdit") if isinstance(item, dict) else None
         if isinstance(text_edit, dict) and "newText" in text_edit:
-            return str(text_edit.get("newText") or "").strip()
-        return str(item.get("insertText") or item.get("label") or "").strip()
+            return str(text_edit.get("newText") or "")
+        return str(item.get("insertText") or item.get("label") or "")
 
     def _decode_completion_range(self, editor, range_obj):
         if not isinstance(range_obj, dict):
@@ -301,7 +301,7 @@ class ClangdIntegrationMixin:
         return {
             "start": start,
             "end": end,
-            "text": str(text_edit.get("newText") or "").strip(),
+            "text": str(text_edit.get("newText") or ""),
         }
 
     def _decode_completion_items(self, editor, raw_items):
